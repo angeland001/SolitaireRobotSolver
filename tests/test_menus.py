@@ -22,6 +22,7 @@ FILES = {
     "challenger": "Challenger bonus select.PNG", "main_menu": "Main Menu Screen with Game list.PNG",
     "loading": "Loading Screen.PNG", "board": "Game board.PNG", "match": "Challenger Match popup.PNG", "menu_top": "Main Menu top of list.PNG", "menu_cash3": "Main Menu cash3.PNG", "menu_cash12": "Main Menu cash12.PNG",
     "menu_cash7": "Main Menu cash7.PNG",
+    "total_win": "IMG_0839.PNG", "congrats": "IMG_0840.PNG", "season_rank": "IMG_0841.PNG", "wheel": "IMG_0842.PNG",
 }
 
 
@@ -43,7 +44,8 @@ def reader():
 
 
 def test_every_screenshot_is_recognised(reader):
-    for name in ("ad", "ad2", "rewards", "end_match", "paused", "challenger", "match", "board", "main_menu"):
+    for name in ("ad", "ad2", "rewards", "end_match", "paused", "challenger", "match", "board", "main_menu",
+                 "total_win", "congrats", "season_rank", "wheel"):
         assert reader.classify(shot(name)).name == name.rstrip("2")
     assert reader.classify(shot("loading")).name == "unknown"
     assert reader.classify(BOARD).name == "unknown"
@@ -362,3 +364,26 @@ def test_a_pop_up_while_scrolling_is_waited_out_without_taps(reader):
     assert nav_for(app, reader).go("game") == "ok"
     assert not [t for t in app.taps if "neutral" in t]
     assert app.taps.count("Select") == 1
+
+
+def test_after_game_overlays_are_tapped_or_waited_out(reader):
+    # Owner's screenshots 2026-12-04: TOTAL WIN -> Congrats -> wheel (waits) -> main menu.
+    app = FakeApp("total_win")
+    app._img = lambda name: _shot(name)
+    app.BUTTONS = {**FakeApp.BUTTONS,
+                   "total_win": [((700, 1400, 940, 1580), "congrats")],
+                   "congrats": [((600, 1860, 1040, 1970), "wheel")],
+                   "season_rank": [((0, 0, 1640, 2360), "main_menu")]}
+    real_grab = app.grab
+    seen = []
+
+    def grab():
+        seen.append(app.screen)
+        if app.screen == "wheel" and seen.count("wheel") > 4:
+            app.screen = "season_rank"             # the wheel moves on by itself
+        return real_grab()
+    app.grab = grab
+    nav = nav_for(app, reader)
+    nav.grab = grab
+    assert nav.go("main_menu") == "ok"
+    assert app.taps == ["Tap to Claim ($ banner)", "Tap to Collect", "Tap anywhere to skip"]

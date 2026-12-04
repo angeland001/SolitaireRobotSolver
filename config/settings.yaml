@@ -183,6 +183,12 @@ menus:
     rewards:    {from: "Game screen after ending match.PNG", box: [411, 796, 1228, 873], tap: [819, 1505]}  # "Challenge Rewards" -> Claim
     end_match:  {from: "Game asking to finish screen.PNG", box: [575, 822, 1064, 899], tap: [562, 1444]}    # "End Match?" -> End Now
     paused:     {from: "Game paused screen.PNG", box: [524, 478, 1115, 555], tap: [819, 1834]}             # "Game Paused" -> Resume
+    # Overlays after a game (owner's screenshots, 2026-12-04). Checked before board and main_menu:
+    # matching ignores dimming, so the Pause button / RESULTS bar still match underneath them.
+    total_win:  {from: "IMG_0839.PNG", box: [480, 400, 1185, 595], tap: [820, 1490], label: "Tap to Claim ($ banner)"}   # "TOTAL WIN" over the won board
+    congrats:   {from: "IMG_0840.PNG", box: [360, 295, 1340, 520], tap: [820, 1915], label: "Tap to Collect"}           # "Congrats! You Won" over the main menu
+    season_rank: {from: "IMG_0841.PNG", box: [355, 320, 1285, 455], tap: [820, 1888], label: "Tap anywhere to skip"}    # "Season Rank" on black
+    wheel:      {from: "IMG_0842.PNG", box: [465, 178, 1180, 320], wait: true}                                          # "Prize Pool" wheel over the main menu: spins by itself, never tapped
     challenger: {from: "Challenger bonus select.PNG", box: [339, 246, 1300, 319]}                           # "Challenger Bonus Selection"
     match:      {from: "Challenger Match popup.PNG", box: [480, 530, 1160, 620], tap: [820, 1718], close: [1285, 570]}  # "Challenger Match" pop-up after a list Play (2026-12-04): Play, or X when heading for the main menu
     board:      {from: "Game board.PNG", box: [295, 2070, 480, 2290]}                                    # a game in progress: the Pause button (never tapped; 2026-12-04 a "neutral" tap on a board opened Pause)

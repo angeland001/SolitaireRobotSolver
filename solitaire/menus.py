@@ -15,6 +15,9 @@ MenuNavigator drives from whatever screen is showing to a target:
   paused      "Game Paused" (bumped by mistake): tap Resume
   match       "Challenger Match" pop-up (prize pool, entry fee) after a list Play: its Play
               (its X when heading for the main menu). Before main_menu: the menu shows through.
+  total_win, congrats, season_rank
+              tap-to-continue overlays after a game (settings: tap, label)
+  wheel       the prize-pool wheel: wait, never tap (moves on by itself)
   challenger  tap the "Pick a Suit" panel (panels come in random order), then Select
   main_menu   find the chosen game's row by its entry-fee label (menus.games; --game),
               scrolling the list if it isn't on screen, then tap that row's Play
@@ -257,7 +260,8 @@ class MenuNavigator:
         after this call has tapped is never the game either (cash1: one flashed up between
         Play and the challenger screen); only the challenger's Select starts one."""
         unknown_since = board_since = None
-        last = known = None
+        last = known = waiting = None
+        wait_since = 0.0
         interruptions = 0
         taps0 = self.taps
         self.target = target
@@ -284,6 +288,15 @@ class MenuNavigator:
                 continue
             unknown_since = None
             known = screen.name
+            if self.cfg["screens"].get(screen.name, {}).get("wait"):
+                # an overlay that moves on by itself (the prize-pool wheel): never tap it
+                if screen.name != waiting:
+                    waiting, wait_since = screen.name, self.clock()
+                if self.clock() - wait_since > self.cfg["unknown_timeout_s"]:
+                    return f"the {screen.name} screen stayed up for {self.cfg['unknown_timeout_s']} s"
+                self.sleep(0.5)
+                continue
+            waiting = None
             if screen.name == "board":
                 if board_ok and self.taps == taps0:
                     return "ok" if target == "game" else "a game board is up"
@@ -316,6 +329,9 @@ class MenuNavigator:
         if name in ("ad", "rewards", "end_match", "paused"):
             labels = {"ad": "close the ad (red X)", "rewards": "Claim", "end_match": "End Now", "paused": "Resume"}
             return self._tap_until_left(name, *screens[name]["tap"], labels[name])
+        entry = screens.get(name, {})
+        if "label" in entry and "tap" in entry:       # tap-to-continue overlays (total_win, congrats, ...)
+            return self._tap_until_left(name, *entry["tap"], entry["label"])
         if name == "main_menu":
             return self._play_game()
         if name == "match":
