@@ -56,3 +56,18 @@ def test_no_repair_when_neighbours_disagree():
     s = board(["Kc", "Kh", "Qs", "Ks", "10d 9s 9d 6c"])   # 10d .. 6c can't bracket one card
     StateBuilder._repair_runs(s)
     assert s.repairs == []
+
+
+def test_a_card_the_foundation_buries_becomes_its_sibling():
+    # 2026-12-04: 8d read as 8h in Kc..9c 8h 7c 6d; fine while hearts showed 8h (the
+    # duplicate repair), unreadable once 9h went up.
+    s = board(["Kc Qh Jc 10d 9c 8h 7c 6d", "Kd"], foundations="4s 9h 3c 2d")
+    StateBuilder._repair_buried(s)
+    StateBuilder._check_rules(s)
+    assert s.repairs == [("column 1", "8h", "8d")] and s.is_valid
+
+
+def test_a_buried_card_whose_sibling_is_also_seen_is_left_alone():
+    s = board(["9c 8h", "8d"], foundations="9h")
+    StateBuilder._repair_buried(s)
+    assert s.repairs == []

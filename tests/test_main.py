@@ -302,3 +302,19 @@ def test_takeover_with_one_card_left_on_the_waste():
     one_left = board(["Kd", "Qd"], foundations="Kc Jd Kh Qs", waste="Ks", stock=False)
     gl, ex = loop([one_left, None])
     assert gl.run().startswith("won") and ex.done == []
+
+
+def test_dry_run_ends_when_a_menu_replaces_the_board():
+    # 2026-12-04: the clock ran out during a dry run; the rewards box came up and the
+    # loop waited for the suggested move forever.
+    ex = RecordingExecutor()
+    gl = GameLoop(ScriptedReader([START] + [None] * 3), Solver(SETTINGS), ex, SETTINGS, dry_run=True,
+                  log=lambda m: None, sleep=lambda s: None, menu_check=lambda: "rewards")
+    assert gl.run() == "game over (the rewards screen is up)" and ex.done == []
+
+
+def test_live_game_ends_when_a_menu_replaces_the_board():
+    ex = RecordingExecutor()
+    gl = GameLoop(ScriptedReader([START] + [None] * 6), Solver(SETTINGS), ex, SETTINGS,
+                  log=lambda m: None, sleep=lambda s: None, menu_check=lambda: "rewards")
+    assert gl.run() == "game over (the rewards screen is up)"

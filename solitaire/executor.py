@@ -94,6 +94,10 @@ class Executor:
         x, y = self.layout[f"{name}_button"]
         return self._action("tap", [self._frac(x, y)], f"press {name.capitalize()}")
 
+    def plan_point(self, x_px: float, y_px: float, label: str) -> Action:
+        """A tap on any screen point (menu buttons, solitaire/menus.py)."""
+        return self._action("tap", [(x_px, y_px)], label)
+
     # ---- doing --------------------------------------------------------------
     def perform(self, action: Action) -> None:
         if self.plotter is None:

@@ -12,8 +12,9 @@ capture:
   camera_index: 1             # 0 is usually the laptop webcam
   monitor: 1
   rotate: 0                   # 0/90/180/270, if the mirror shows the iPad sideways
-  black_threshold: 20         # pixels darker than this count as letterbox bars
+  black_threshold: 10         # pixels darker than this count as letterbox bars. 20 until 2026-12-04: the receiver's bars are exactly 0, but the Challenger Bonus screen's edges are 14-17 and were trimmed as bars (the crop zoomed in)
   aspect_tolerance: 0.02      # crop w/h must be within 2% of 1640/2360
+  sticky_crop: true           # reuse the largest good crop for this window size: dark screens (Challenger Bonus) otherwise get their edges trimmed (README §3.6)
 
 mirror:
   # Mirror-drop detection (solitaire/capture/watch.py, README §3.5): the loop pauses instead of tapping blind.
@@ -151,6 +152,37 @@ solver:
     peek: true                # look under a card with Undo: play the flip, read it, Undo (README §3.4)
     max_peeks: 12             # per game (each peek costs a move + an Undo on the clock)
     peek_margin: 15           # peek only at a flip that scores within this of the best move (null = any flip)
+
+menus:
+  # Auto-replay (solitaire/menus.py, README §3.6): find the app's menu screens by template
+  # matching and tap through them to the next game. Boxes and taps are in native screen px
+  # (x0, y0, x1, y1 / x, y), measured on the owner's screenshots (same 1640x2360 as the
+  # normalised mirror). tools/make_menu_templates.py cuts the templates out of them.
+  screenshots_dir: Screenshots
+  templates_dir: assets/menus
+  match_threshold: 0.80       # TM_CCOEFF_NORMED score a template needs to count as found
+  match_scale: 0.5           # match at half size (~4x faster)
+  scales: [0.97, 0.985, 1.0, 1.015, 1.03]  # template sizes tried (mirror crop/scale slop)
+  search_margin_px: 80        # templates are looked for this far around where they were cut (crop/scale slop)
+  settle_s: 1.0               # wait after recognising a screen before tapping it (pop-up animations)
+  change_timeout_s: 8.0       # after a tap, wait this long for the screen to change; else tap again
+  tap_tries: 3                # taps on one screen that change nothing before giving up
+  unknown_timeout_s: 90       # an unrecognised screen (loading, win animation) for this long = stop
+  screens:                    # checked in this order; the first found wins
+    ad:         {from: "Ad example One.PNG", box: [1277, 46, 1377, 146], tap: [1327, 96], nudges: [[0, 0], [0, -30], [0, -45]]}  # red X, top right; never tap the ad itself. Retries go UP inside the ~50 px circle: on 2026-12-04 three centre taps landed just below the X (it's outside the calibration grid, so the mapping there is extrapolated)
+    rewards:    {from: "Game screen after ending match.PNG", box: [411, 796, 1228, 873], tap: [819, 1505]}  # "Challenge Rewards" -> Claim
+    end_match:  {from: "Game asking to finish screen.PNG", box: [575, 822, 1064, 899], tap: [562, 1444]}    # "End Match?" -> End Now
+    paused:     {from: "Game paused screen.PNG", box: [524, 478, 1115, 555], tap: [819, 1834]}             # "Game Paused" -> Resume
+    challenger: {from: "Challenger bonus select.PNG", box: [339, 246, 1300, 319]}                           # "Challenger Bonus Selection"
+    main_menu:  {from: "Main Menu Screen with Game list.PNG", box: [668, 688, 951, 745]}                    # "SPIN & WIN" header
+  parts:
+    gem20_row:  {from: "Main Menu Screen with Game list.PNG", box: [1140, 1835, 1310, 1910], tap: [1209, 1978]}  # "20" gem entry fee -> its Play (only this row is ever played)
+    pick_suit:  {from: "Challenger bonus select.PNG", box: [699, 401, 940, 452], search: [250, 300, 1400, 2000], tap_offset: [0, 190]}  # panels come in random order
+  select_button: [819, 2209]  # challenger screen, after picking a panel
+  fallback_panel: [819, 600]  # top panel, if "Pick a Suit" isn't found
+
+replay:
+  max_games: 3                # --replay without a number plays this many games, then stops at the main menu
 
 calibration:
   max_check_error_px: 30      # calibrate.py refuses to save if a check tap misses by more (a card strip is ~60 px tall)

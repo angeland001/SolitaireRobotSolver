@@ -71,6 +71,7 @@ class StateBuilder:
         state = GameState(foundations, waste, stock, tableau, issues)
         self._repair_runs(state)
         self._repair_duplicates(state, self.repair["duplicate_conf_margin"])
+        self._repair_buried(state)
         self._check_rules(state)
         return state
 
@@ -104,6 +105,30 @@ class StateBuilder:
             place = next((f"column {n}" for n, col in enumerate(state.tableau, 1) if col.faceup is lst),
                          "waste" if lst is state.waste else "foundation")
             state.repairs.append((place, str(card), str(twin)))
+
+    @staticmethod
+    def _repair_buried(state: GameState) -> None:
+        """A waste or tableau card the foundations say is already up (under a higher card
+        of its suit) is its same-colour sibling, if that card is nowhere on the board.
+
+        The duplicate repair covers the same misread only while the foundation's TOP card
+        is the one read twice. 2026-12-04: column 3's 8d read as 8h on every frame was
+        repaired while hearts showed 8h; once 9h went up, 8h was buried, not visible, and
+        the board stayed unreadable ("8h is visible but should be inside a foundation").
+        The rules leave no other reading, so no confidence margin is needed."""
+        sibling = {"d": "h", "h": "d", "c": "s", "s": "c"}
+        tops = {p.card for p in state.foundations if p}
+        for lst, place in [(state.waste, "waste")] + [(col.faceup, f"column {n}")
+                                                      for n, col in enumerate(state.tableau, 1)]:
+            for i, p in enumerate(lst):
+                buried = state.foundation_cards() - tops
+                if p.card not in buried:
+                    continue
+                twin = Card(p.card.rank, sibling[p.card.suit])
+                if twin in set(state.visible_cards()) | state.foundation_cards():
+                    continue
+                lst[i] = PlacedCard(twin, p.det)
+                state.repairs.append((place, str(p.card), str(twin)))
 
     @staticmethod
     def _repair_runs(state: GameState) -> None:

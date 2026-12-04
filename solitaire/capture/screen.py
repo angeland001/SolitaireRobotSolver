@@ -5,6 +5,13 @@ detector, the layout and the calibration all agree no matter how the screen
 was captured. The crop is found by trimming the black bars a receiver or
 capture card puts around the mirrored image; its aspect ratio is checked
 against the iPad's to catch a wrong crop, a rotated screen or a cut-off edge.
+
+**Sticky crop** (capture.sticky_crop): screens with near-black edges (the app's
+Challenger Bonus screen, 2026-12-04) get those edges trimmed as if they were letterbox,
+and the crop shrinks and zooms in, though its aspect still looks right. The mirror
+doesn't move inside its window, so the normaliser remembers the largest iPad-shaped crop
+seen for the current frame size and uses it whenever a frame's own crop comes out smaller
+(dark content can only shrink it). A new frame size (window resized) starts over.
 """
 from dataclasses import dataclass
 
@@ -32,6 +39,8 @@ class ScreenNormalizer:
         self.black_threshold = capture_cfg["black_threshold"]
         self.aspect_tolerance = capture_cfg["aspect_tolerance"]
         self.rotate = capture_cfg.get("rotate", 0)
+        self.sticky = capture_cfg.get("sticky_crop", True)
+        self._best: dict[tuple, tuple[int, int, int, int]] = {}   # frame shape -> largest good crop
 
     def find_screen(self, frame: np.ndarray) -> tuple[int, int, int, int]:
         bright = frame.max(axis=2) > self.black_threshold
@@ -75,6 +84,14 @@ class ScreenNormalizer:
         x, y, w, h = self.find_screen(frame)
         aspect = w / h
         ok = abs(aspect / self.expected_aspect - 1) <= self.aspect_tolerance
+        if self.sticky:
+            key = frame.shape[:2]
+            best = self._best.get(key)
+            if ok and (best is None or w * h > best[2] * best[3]):
+                self._best[key] = best = (x, y, w, h)
+            elif best is not None and w * h < best[2] * best[3]:
+                x, y, w, h = best
+                aspect, ok = w / h, True
         image = cv2.resize(frame[y:y + h, x:x + w], (self.width_px, self.height_px),
                            interpolation=cv2.INTER_CUBIC if w < self.width_px else cv2.INTER_AREA)
         return ScreenFrame(image, (x, y, w, h), aspect, ok)

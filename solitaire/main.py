@@ -3,6 +3,8 @@ check the board changed the way it should, repeat.
 
   python -m solitaire.main --dry-run   suggest moves over the live mirror; you play them by hand
   python -m solitaire.main             the plotter plays
+  python -m solitaire.main --replay 3  plays 3 games in a row, tapping through the app's
+                                       menus between them (start on any menu screen; README §3.6)
 
 Start it on a dealt board (menus and the pre-game screen are for a person).
 Stop it any time with Ctrl+C; the pencil lifts and parks on the zero.
@@ -91,11 +93,14 @@ class GameLoop:
                  on_unreadable: Callable[[], None] | None = None,
                  on_mismatch: Callable[[Move, GameState, GameState], None] | None = None,
                  mirror=None, on_pause: Callable[[str], None] | None = None,
+                 menu_check: Callable[[], str | None] | None = None,
                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic):
         """aim_check: called once, with the raised pencil over the first target; return
         False to stop (the zero is off). on_stable: sees every board the reader accepts.
         mirror: a MirrorWatch (`check()` -> problem or None); None = never pause.
-        on_pause: called with the problem when the loop pauses for the mirror."""
+        on_pause: called with the problem when the loop pauses for the mirror.
+        menu_check: the app menu on screen, if any (solitaire/menus.py): when the board
+        can't be read and a menu is up (the clock ran out, the rewards box), the game is over."""
         self.reader, self.solver, self.executor = reader, solver, executor
         self.cfg = settings["game"]
         self.dry_run = dry_run
@@ -109,6 +114,8 @@ class GameLoop:
         self.mirror = mirror
         self.mirror_cfg = settings.get("mirror", {})
         self.on_pause = on_pause or (lambda problem: None)
+        self.menu_check = menu_check
+        self.menu_seen: str | None = None
         self.moves_made = 0
         self.mismatches = 0
         self.pauses = 0
@@ -140,6 +147,11 @@ class GameLoop:
             if state is not None:
                 self.on_stable(state)
                 return state
+            if self.menu_check is not None:
+                self.menu_seen = self.menu_check()
+                if self.menu_seen:
+                    self.log(f"   the {self.menu_seen} screen is up: the game is over")
+                    return None
             mirror = self._wait_mirror()
             if mirror == "lost":
                 return None
@@ -158,8 +170,12 @@ class GameLoop:
         if self.mirror is None:
             return "ok"
         problem = self.mirror.check()
-        if problem is None or (ignore_frozen and getattr(self.mirror, "kind", None) == "frozen"):
+        if problem is None:
             return "ok"
+        if getattr(self.mirror, "kind", None) == "frozen":
+            # A still picture is fine on the win screen, and on any app menu (they stand still).
+            if ignore_frozen or (self.menu_check is not None and self.menu_check()):
+                return "ok"
         self.pauses += 1
         wait = self.mirror_cfg.get("wait_s", 120)
         self.log(f"   PAUSED: {problem}. Not touching the screen; waiting up to {wait:.0f} s for the mirror")
@@ -204,6 +220,8 @@ class GameLoop:
         missed = 0
         while True:
             if state is None:
+                if self.menu_seen:
+                    return f"game over (the {self.menu_seen} screen is up)"
                 return "no stable board (mirror dropped, or a menu is on screen)"
             if state.is_won:
                 return "won"
@@ -248,6 +266,13 @@ class GameLoop:
                 while not changed:
                     if after is None and may_trigger_auto_finish(move, state):
                         return AUTO_WON
+                    if after is None and self.menu_check is not None:
+                        # No board: the clock ran out, or the game ended some other way
+                        # (2026-12-04: the rewards box sat there and this loop waited forever).
+                        self.menu_seen = self.menu_check()
+                        if self.menu_seen:
+                            self.log(f"   the {self.menu_seen} screen is up: the game is over")
+                            return f"game over (the {self.menu_seen} screen is up)"
                     after, changed = self._read_change(state)
                 self.moves_made += 1
                 # Whatever you played, the solver's stock memory follows the suggestion only if it matched.
@@ -343,6 +368,26 @@ def no_picture(problem: str) -> GameState:
     return GameState([None] * 4, [], None, [Column() for _ in range(7)], issues=[problem])
 
 
+GAME_OVER = ("won", "stuck", "no stable board", "game over")   # reasons a menu may follow
+
+
+def replay(nav, play_one: Callable[[], str], games: int, log: Callable[[str], None]) -> str:
+    """Auto-replay (README §3.6): menus -> game, `games` times, then back to the main menu.
+    nav: a MenuNavigator. play_one: plays one game, returns why it stopped. A game that
+    stopped for any other reason than GAME_OVER (plotter, mirror, misses, Ctrl+C) ends the
+    session there: those need a person."""
+    for g in range(1, games + 1):
+        result = nav.go("game")
+        if result != "ok":
+            return f"menus before game {g}: {result}"
+        log(f"\n{'=' * 16} GAME {g}/{games} {'=' * 16}")
+        reason = play_one()
+        if not reason.startswith(GAME_OVER):
+            return f"game {g} stopped: {reason}"
+    result = nav.go("main_menu")
+    return f"{games} games played" if result == "ok" else f"menus after game {games}: {result}"
+
+
 def make_read_state(source, normalizer, detector, builder, recorder=None) -> Callable[[], GameState]:
     """source: a frame source, or a MirrorWatch around one (its grab returns None when
     there is no picture)."""
@@ -427,12 +472,15 @@ def main():
     ap.add_argument("--port", default=pcfg["port"], help="COMx, or auto (default from settings)")
     ap.add_argument("--no-aim-check", action="store_true",
                     help="skip hovering over the first target and asking before the first tap")
+    ap.add_argument("--replay", type=int, nargs="?", const=settings["replay"]["max_games"], metavar="N",
+                    help=f"play N games in a row through the app's menus (default {settings['replay']['max_games']})")
     args = ap.parse_args()
 
     # Heavy imports here, so `--help` and the tests don't load YOLO or open ports.
     from solitaire.calibration import Axes, Calibration
     from solitaire.capture import ScreenNormalizer, open_source
     from solitaire.capture.watch import MirrorWatch
+    from solitaire.menus import MenuNavigator, MenuReader
     from solitaire.plotter import Grbl, GrblError, PortNotFound, find_port
     from solitaire.state import StateBuilder
     from solitaire.vision import CardDetector
@@ -482,30 +530,64 @@ def main():
             plotter = Grbl(port, pcfg["baud"], pcfg, bounds_mm=bounds)
             log(f"{plotter.banner} on {port}; safe area {tuple(round(b, 1) for b in bounds)} mm")
 
-        loop = GameLoop(reader, Solver(settings), Executor(cal, plotter, settings), settings,
-                        dry_run=args.dry_run, log=log, on_stable=on_stable,
-                        on_unreadable=on_unreadable, on_mismatch=on_mismatch,
-                        mirror=source, on_pause=lambda problem: beep(2),
-                        aim_check=None if args.no_aim_check or plotter is None
-                        else make_aim_check(plotter, Axes.load(), log))
-        t0 = time.monotonic()
-        try:
-            reason = loop.run()
-        except KeyboardInterrupt:
-            reason = "stopped by you (Ctrl+C)"
-        except GrblError as e:
+        executor = Executor(cal, plotter, settings)
+        aim_check = None if args.no_aim_check or plotter is None else make_aim_check(plotter, Axes.load(), log)
+        menus = MenuReader(settings) if args.replay else None
+
+        def grab_screen():
+            frame = source.grab()
+            return None if frame is None else normalizer.normalize(frame).image
+
+        def menu_check():
+            img = grab_screen()
+            name = menus.classify(img).name if img is not None else "unknown"
+            return None if name == "unknown" else name
+
+        nav = (MenuNavigator(menus, grab_screen, executor, settings, log=log, dry_run=args.dry_run,
+                             mirror=source, aim_check=aim_check) if menus else None)
+
+        def plotter_reason(e) -> str:
             reason = f"plotter error: {e}"
             if "Timeout" in str(e):
                 # 2026-12-04: GRBL went silent mid-game and stayed silent (not even a banner
                 # on reconnect) until the Arduino was power-cycled.
                 reason += (". If it stays silent: unplug the Arduino's USB and 12 V for ~10 s, "
                            "check plotter_console.py, then calibrate.py --rezero (the zero is lost)")
-        if reason.startswith("won") and settings["game"].get("notify_win", True):
-            notify_win(log)
-        log(f"\nStopped: {reason}. {loop.moves_made} moves in {time.monotonic() - t0:.0f} s, "
-            f"{loop.mismatches} landed somewhere unexpected, {loop.pauses} pauses for the mirror, "
-            f"{recorder.saved} misread frames saved. "
-            f"Log: {log_path}")
+            return reason
+
+        def play_one() -> str:
+            loop = GameLoop(reader, Solver(settings), executor, settings,     # a fresh solver per game
+                            dry_run=args.dry_run, log=log, on_stable=on_stable,
+                            on_unreadable=on_unreadable, on_mismatch=on_mismatch,
+                            mirror=source, on_pause=lambda problem: beep(2),
+                            menu_check=menu_check if menus else None, aim_check=aim_check)
+            loop.aimed = nav is not None and nav.aim_check is None and aim_check is not None  # menus did it
+            t0 = time.monotonic()
+            try:
+                reason = loop.run()
+            except KeyboardInterrupt:
+                reason = "stopped by you (Ctrl+C)"
+            except GrblError as e:
+                reason = plotter_reason(e)
+            if reason.startswith("won") and settings["game"].get("notify_win", True):
+                notify_win(log)
+            log(f"\nStopped: {reason}. {loop.moves_made} moves in {time.monotonic() - t0:.0f} s, "
+                f"{loop.mismatches} landed somewhere unexpected, {loop.pauses} pauses for the mirror, "
+                f"{recorder.saved} misread frames saved. "
+                f"Log: {log_path}")
+            return reason
+
+        if nav is None:
+            play_one()
+        else:
+            try:
+                result = replay(nav, play_one, args.replay, log)
+            except KeyboardInterrupt:
+                result = "stopped by you (Ctrl+C)"
+            except GrblError as e:
+                result = plotter_reason(e)
+            log(f"\nReplay session: {result}. Log: {log_path}")
+            beep(3)
     finally:
         if plotter is not None:
             try:
