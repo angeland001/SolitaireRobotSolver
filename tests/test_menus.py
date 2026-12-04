@@ -20,7 +20,8 @@ FILES = {
     "ad": "Ad example One.PNG", "ad2": "Ad example two.PNG", "rewards": "Game screen after ending match.PNG",
     "end_match": "Game asking to finish screen.PNG", "paused": "Game paused screen.PNG",
     "challenger": "Challenger bonus select.PNG", "main_menu": "Main Menu Screen with Game list.PNG",
-    "loading": "Loading Screen.PNG",
+    "loading": "Loading Screen.PNG", "board": "Game board.PNG", "match": "Challenger Match popup.PNG", "menu_top": "Main Menu top of list.PNG", "menu_cash3": "Main Menu cash3.PNG", "menu_cash12": "Main Menu cash12.PNG",
+    "menu_cash7": "Main Menu cash7.PNG",
 }
 
 
@@ -42,7 +43,7 @@ def reader():
 
 
 def test_every_screenshot_is_recognised(reader):
-    for name in ("ad", "ad2", "rewards", "end_match", "paused", "challenger", "main_menu"):
+    for name in ("ad", "ad2", "rewards", "end_match", "paused", "challenger", "match", "board", "main_menu"):
         assert reader.classify(shot(name)).name == name.rstrip("2")
     assert reader.classify(shot("loading")).name == "unknown"
     assert reader.classify(BOARD).name == "unknown"
@@ -62,7 +63,9 @@ class FakeApp:
         "ad": [((1280, 50, 1375, 145), "main_menu")],
         "rewards": [((580, 1440, 1060, 1570), "main_menu")],          # Claim
         "end_match": [((330, 1380, 790, 1510), "rewards")],           # End Now
-        "main_menu": [((1060, 1930, 1360, 2030), "challenger")],      # Play on the 20-gem row
+        "main_menu": [((1060, 1930, 1360, 2030), "match")],           # Play on the 20-gem row (list scrolled down)
+        "match": [((588, 1646, 1052, 1792), "challenger"),            # the pop-up's Play
+                  ((1240, 525, 1330, 615), "main_menu")],             # its X
         "challenger": [((600, 2150, 1040, 2270), "board")],           # Select
     }
 
@@ -77,6 +80,14 @@ class FakeApp:
 
     def _img(self, name):
         return BOARD if name == "board" else _shot(name)
+
+    def drag(self, y0, y1):
+        """The game list: menu_top (top of the list) <-> main_menu (scrolled to the bottom)."""
+        self.taps.append("drag up" if y1 < y0 else "drag down")
+        if self.screen == "menu_top" and y1 < y0:
+            self.screen = "main_menu"
+        elif self.screen == "main_menu" and y1 > y0:
+            self.screen = "menu_top"
 
     def tap(self, x, y, label):
         self.taps.append(label)
@@ -93,8 +104,14 @@ class FakeExecutor:
     def plan_point(self, x, y, label):
         return (x, y, label)
 
+    def plan_drag(self, x0, y0, x1, y1, label):
+        return ("drag", y0, y1)
+
     def perform(self, action):
-        self.app.tap(*action)
+        if action[0] == "drag":
+            self.app.drag(*action[1:])
+        else:
+            self.app.tap(*action)
 
     def hover(self, action):
         pass
@@ -103,7 +120,8 @@ class FakeExecutor:
 def nav_for(app, reader, settings=SETTINGS):
     t = [0.0]
     settings = {**settings, "menus": {**settings["menus"], "settle_s": 0.0, "change_timeout_s": 1.0,
-                                       "unknown_timeout_s": 5}}
+                                       "unknown_timeout_s": 5, "unknown_tap_after_s": 2.0,
+                                       "unknown_tap_every_s": 2.0}}
     return MenuNavigator(reader, app.grab, FakeExecutor(app), settings, log=lambda m: None,
                          sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0])
 
@@ -112,7 +130,7 @@ def test_from_the_rewards_box_to_a_new_game(reader):
     app = FakeApp("rewards")
     assert nav_for(app, reader).go("game") == "ok"
     assert app.screen == "board"
-    assert app.taps == ["Claim", "Play (20-gem game)", "Pick a Suit panel", "Select"]
+    assert app.taps == ["Claim", "Play (gem20)", "Play (Challenger Match pop-up)", "Pick a Suit panel", "Select"]
 
 
 def test_an_ad_is_closed_with_its_x_only(reader):
@@ -137,16 +155,54 @@ def test_a_tap_that_does_nothing_gives_up(reader):
 def test_an_unknown_screen_for_too_long_stops(reader):
     app = FakeApp("board")
     assert nav_for(app, reader).go("game").startswith("no menu screen recognised")
-    assert app.taps == []
+    assert set(app.taps) == {"tap a neutral spot (transition screen?)"}    # tried tapping it on
 
 
-def test_missing_20_gem_row_never_taps_play(reader):
+def test_a_transition_screen_that_needs_a_tap(reader):
+    app = FakeApp("loading")
+    app._img = lambda name: _shot(name) if name != "board" else BOARD
+    app.BUTTONS = {**FakeApp.BUTTONS, "loading": [((0, 0, 1640, 2360), "main_menu")]}   # any tap moves it on
+    assert nav_for(app, reader).go("main_menu") == "ok"
+    assert app.taps == ["tap a neutral spot (transition screen?)"]
+
+
+def test_each_game_label_is_found_only_on_its_own_row(reader):
+    rows = {"main_menu": {"gem20": 1874, "gem1200": 1495, "cash1": 1116},
+            "menu_top": {"cash20": 1878, "cash33": 1496, "free": 1225},
+            "menu_cash3": {"cash3": 1118, "cash1": 1496, "gem1200": 1877},     # live captures
+            "menu_cash12": {"cash12": 1251, "cash7": 1629, "cash3": 2007},
+            "menu_cash7": {"cash7": 1341, "cash3": 1719}}
+    for name, found in rows.items():
+        for game in SETTINGS["menus"]["games"]:
+            c = reader.game_label(shot(name), game)
+            assert (None if c is None else round(c[1])) == (pytest.approx(found[game], abs=3) if game in found else None)
+
+
+def test_scrolls_down_the_list_to_the_chosen_game(reader):
+    app = FakeApp("menu_top")                           # the list starts at the top: no 20-gem row
+    assert nav_for(app, reader).go("game") == "ok"
+    assert app.taps == ["drag up", "Play (gem20)", "Play (Challenger Match pop-up)", "Pick a Suit panel", "Select"]
+
+
+def test_scrolls_back_up_for_a_game_higher_in_the_list(reader):
+    app = FakeApp("main_menu")
+    settings = {**SETTINGS, "menus": {**SETTINGS["menus"], "game": "cash33"}}
+    nav = nav_for(app, reader, settings)
+    taps = []
+    nav._tap_until_left = lambda screen, x, y, label: taps.append((label, round(y))) or "game_started"
+    nav._play_game()
+    assert app.taps[0] == "drag up" and "drag down" in app.taps          # bottom reached, turned round
+    assert taps == [("Play (cash33)", pytest.approx(1602, abs=4))]
+
+
+def test_missing_game_never_taps_play(reader):
     menu = shot("main_menu").copy()
     menu[1830:1915, 1130:1320] = 120                    # the "20" entry fee isn't there
     app = FakeApp("main_menu")
-    app._img = lambda name: menu if name == "main_menu" else BOARD
+    app._img = lambda name: menu if name == "main_menu" else _shot(name) if name != "board" else BOARD
     result = nav_for(app, reader).go("game")
-    assert "20-gem row" in result and app.taps == []
+    assert "isn't in the main menu's list" in result
+    assert not [t for t in app.taps if t.startswith("Play")]
 
 
 def test_replay_plays_n_games_and_ends_on_the_main_menu(reader):
@@ -183,3 +239,74 @@ def test_ad_retries_are_nudged_inside_the_x(reader):
     nav.go("main_menu")
     x, y = SETTINGS["menus"]["screens"]["ad"]["tap"]
     assert hits == [(x + dx, y + dy) for dx, dy in SETTINGS["menus"]["screens"]["ad"]["nudges"]]
+
+
+def test_free_first_else_the_20_gem_game(reader):
+    app = FakeApp("main_menu")
+    top = shot("menu_top")
+    top[1160:1290, 1070:1360] = (90, 60, 230)            # no Free button today: the top row's button gone
+    app._img = lambda name: top if name == "menu_top" else BOARD if name == "board" else _shot(name)
+    settings = {**SETTINGS, "menus": {**SETTINGS["menus"], "game": "free,gem20"}}
+    nav = nav_for(app, reader, settings)
+    taps = []
+    nav._tap_until_left = lambda screen, x, y, label: taps.append(label) or "game_started"
+    nav._play_game()
+    assert taps == ["Play (gem20)"]                      # Free searched both ways, then gem20
+    assert "drag down" in app.taps
+
+
+def test_free_is_tapped_on_its_button(reader):
+    app = FakeApp("menu_top")
+    settings = {**SETTINGS, "menus": {**SETTINGS["menus"], "game": "free,gem20"}}
+    nav = nav_for(app, reader, settings)
+    taps = []
+    nav._tap_until_left = lambda screen, x, y, label: taps.append((label, round(y))) or "game_started"
+    nav._play_game()
+    assert taps == [("Play (free)", pytest.approx(1223, abs=6))] and app.taps == []
+
+
+def test_add_game_finds_every_rows_button():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("add_game", repo_path("tools/add_game.py"))
+    add_game = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(add_game)
+    ys = lambda name: [y for _, y in add_game.buttons(shot(name), SETTINGS["menus"])]
+    assert ys("main_menu") == [pytest.approx(y, abs=6) for y in (1222, 1601, 1980)]
+    assert ys("menu_top") == [pytest.approx(y, abs=6) for y in (1223, 1604, 1981)]
+
+
+def test_a_wider_amount_is_not_taken_for_a_shorter_one(reader):
+    # "$12" contains "$1": the template matches, but the extra digit sticks out of it.
+    menu = shot("main_menu")
+    assert reader.game_label(menu, "cash1") is not None
+    menu[1095:1138, 1278:1310] = 255                    # a digit after "$1" -> "$1?"
+    assert reader.game_label(menu, "cash1") is None
+
+
+def test_match_popup_is_closed_when_heading_for_the_main_menu(reader):
+    app = FakeApp("match")
+    assert nav_for(app, reader).go("main_menu") == "ok"
+    assert app.taps == ["close the Challenger Match pop-up (X)"]
+
+
+def test_a_game_board_is_never_tapped(reader):
+    app = FakeApp("board")
+    app._img = lambda name: _shot(name)
+    assert nav_for(app, reader).go("main_menu") == "a game board is up" and app.taps == []
+    assert nav_for(app, reader).go("game") == "ok" and app.taps == []
+
+
+def test_replay_plays_on_when_the_board_is_still_up(reader):
+    app = FakeApp("main_menu")
+    app._img = lambda name: _shot(name)
+    reasons = iter(["no stable board", "won"])
+    games = []
+
+    def play_one():
+        games.append(1)
+        r = next(reasons)
+        app.screen, app.pending = ("board" if r.startswith("no stable") else "rewards"), []
+        return r
+
+    assert replay(nav_for(app, reader), play_one, 1, lambda m: None) == "1 games played"
+    assert len(games) == 2

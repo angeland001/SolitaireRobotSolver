@@ -1,7 +1,7 @@
 """Cuts the menu templates (README §3.6) out of the owner's screenshots.
 
 Every entry under settings `menus.screens` / `menus.parts` with `from` and `box` becomes
-<menus.templates_dir>/<name>.png. Run again after changing a box or adding a screenshot;
+<menus.templates_dir>/<name>.png, and every `menus.games` entry game_<name>.png. Run again after changing a box or adding a screenshot;
 --check then shows which screen each screenshot is recognised as.
 
 Usage: python tools/make_menu_templates.py [--check]
@@ -23,7 +23,8 @@ def main():
     cfg = load_settings()["menus"]
     shots, out = repo_path(cfg["screenshots_dir"]), repo_path(cfg["templates_dir"])
     out.mkdir(parents=True, exist_ok=True)
-    for name, entry in {**cfg["screens"], **cfg["parts"]}.items():
+    entries = {**cfg["screens"], **cfg["parts"], **{f"game_{k}": v for k, v in cfg.get("games", {}).items()}}
+    for name, entry in entries.items():
         if "from" not in entry:
             continue
         img = cv2.imread(str(shots / entry["from"]))

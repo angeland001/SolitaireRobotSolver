@@ -98,6 +98,10 @@ class Executor:
         """A tap on any screen point (menu buttons, solitaire/menus.py)."""
         return self._action("tap", [(x_px, y_px)], label)
 
+    def plan_drag(self, x0_px: float, y0_px: float, x1_px: float, y1_px: float, label: str) -> Action:
+        """A pencil drag between two screen points (scrolling the main menu's game list)."""
+        return self._action("drag", [(x0_px, y0_px), (x1_px, y1_px)], label)
+
     # ---- doing --------------------------------------------------------------
     def perform(self, action: Action) -> None:
         if self.plotter is None:

@@ -71,3 +71,39 @@ def test_a_buried_card_whose_sibling_is_also_seen_is_left_alone():
     s = board(["9c 8h", "8d"], foundations="9h")
     StateBuilder._repair_buried(s)
     assert s.repairs == []
+
+
+def test_top_card_pinned_by_its_run_keeps_the_misread_suit():
+    # 2026-12-04: shimmering Qc read as Kc; the real Kc tops column 1, Ks is in column 3
+    s = board(["Kc Qd Jc", "Kc Jh 10s 9d", "Ks Qh"])
+    StateBuilder._repair_run_top(s)
+    StateBuilder._check_rules(s)
+    assert s.repairs == [("column 2", "Kc", "Qc")] and s.is_valid
+
+
+def test_top_card_left_alone_when_the_rules_leave_two_choices():
+    s = board(["# Kd Jh 10s"])                 # Qc or Qs, and Kd is read only once
+    StateBuilder._repair_run_top(s)
+    assert s.repairs == []
+
+
+def shiny(s, place, idx, value):
+    from dataclasses import replace
+    lst = s.tableau[place].faceup if isinstance(place, int) else s.waste
+    lst[idx] = type(lst[idx])(lst[idx].card, replace(lst[idx].det, shimmer=value))
+
+
+def test_a_shimmering_card_read_in_the_other_suit_is_the_bonus_suit():
+    # 2026-12-04: diamonds shimmered; a shimmering 8d (under 7c) read as 8h, the real 8h plain
+    s = board(["Js 10d 9s 8h 7s 6d", "Kd", "8h 7c", "Jd 10c 9d"])
+    for col, i in [(0, 1), (0, 5), (1, 0), (2, 0), (3, 0), (3, 2)]:
+        shiny(s, col, i, 0.3)
+    StateBuilder._repair_bonus_suit(s, {"shimmer_min": 0.11, "bonus_min_cards": 3, "bonus_min_share": 0.6})
+    assert s.repairs == [("column 3", "8h", "8d")]
+
+
+def test_no_bonus_suit_without_enough_shimmering_cards():
+    s = board(["8h 7c", "Kd"])
+    shiny(s, 0, 0, 0.3); shiny(s, 1, 0, 0.3)
+    StateBuilder._repair_bonus_suit(s, {"shimmer_min": 0.11, "bonus_min_cards": 3, "bonus_min_share": 0.6})
+    assert s.repairs == []

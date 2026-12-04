@@ -69,11 +69,47 @@ class StateBuilder:
 
         waste.sort(key=lambda p: p.det.x1_px)
         state = GameState(foundations, waste, stock, tableau, issues)
+        self._repair_bonus_suit(state, self.repair)
         self._repair_runs(state)
         self._repair_duplicates(state, self.repair["duplicate_conf_margin"])
         self._repair_buried(state)
+        self._repair_run_top(state)
         self._check_rules(state)
         return state
+
+    @staticmethod
+    def _repair_bonus_suit(state: GameState, cfg: dict) -> None:
+        """A shimmering card read in the other suit of its colour is the bonus suit.
+
+        The challenger bonus makes every card of its suit shimmer (Pick a Suit), and the
+        detector's live mistakes on them keep the rank and colour and swap the suit
+        (2026-12-04: a shimmering 8d read as 8h while the real, plain 8h was visible). The
+        bonus suit is what most shimmering cards on this board read as. Only this
+        direction: a thin covered strip of a bonus card can measure as plain, so a plain
+        card read as the bonus suit is left alone."""
+        slots = [(state.foundations, i) for i, p in enumerate(state.foundations) if p]
+        slots += [(state.waste, i) for i in range(len(state.waste))]
+        slots += [(col.faceup, i) for col in state.tableau for i in range(len(col.faceup))]
+        shiny = [(lst, i) for lst, i in slots
+                 if lst[i].det.shimmer is not None and lst[i].det.shimmer >= cfg["shimmer_min"]]
+        if len(shiny) < cfg["bonus_min_cards"]:
+            return
+        suits = Counter(lst[i].card.suit for lst, i in shiny)
+        bonus, n = suits.most_common(1)[0]
+        if n / len(shiny) < cfg["bonus_min_share"]:
+            return
+        sibling = {"d": "h", "h": "d", "c": "s", "s": "c"}
+        for lst, i in shiny:
+            card = lst[i].card
+            if card.suit != sibling[bonus]:
+                continue
+            fixed = Card(card.rank, bonus)
+            if fixed in set(state.visible_cards()) | state.foundation_cards():
+                continue
+            lst[i] = PlacedCard(fixed, lst[i].det)
+            place = next((f"column {k}" for k, col in enumerate(state.tableau, 1) if col.faceup is lst),
+                         "waste" if lst is state.waste else "foundation")
+            state.repairs.append((place, str(card), str(fixed)))
 
     @staticmethod
     def _repair_duplicates(state: GameState, conf_margin: float) -> None:
@@ -129,6 +165,32 @@ class StateBuilder:
                     continue
                 lst[i] = PlacedCard(twin, p.det)
                 state.repairs.append((place, str(p.card), str(twin)))
+
+    @staticmethod
+    def _repair_run_top(state: GameState) -> None:
+        """Fix the top face-up card of a column when the run under it pins it down.
+
+        A top card that the card below can't sit on, over a run that is itself valid, must
+        be rank below+1 in the other colour. One such card that's nowhere else: that one.
+        Two, and the read card is also seen elsewhere (so certainly wrong): the one with
+        the read card's suit, since shimmer misreads keep the suit (2026-12-04: shimmering
+        bonus-suit Qc over Jh 10s ... read as Kc while the real Kc and Ks were visible)."""
+        for ci, col in enumerate(state.tableau, 1):
+            if len(col.faceup) < 3:
+                continue
+            here, below, under = (p.card for p in col.faceup[:3])
+            if below.can_stack_on(here) or not under.can_stack_on(below) or below.rank >= 13:
+                continue
+            suits = "cs" if below.is_red else "dh"
+            visible = state.visible_cards()
+            elsewhere = set(visible) - {here} | state.foundation_cards()
+            fits = [Card(below.rank + 1, s) for s in suits if Card(below.rank + 1, s) not in elsewhere]
+            if len(fits) == 2:
+                twice = visible.count(here) > 1 or here in state.foundation_cards()
+                fits = [c for c in fits if c.suit == here.suit] if twice else []
+            if len(fits) == 1:
+                col.faceup[0] = PlacedCard(fits[0], col.faceup[0].det)
+                state.repairs.append((f"column {ci}", str(here), str(fits[0])))
 
     @staticmethod
     def _repair_runs(state: GameState) -> None:

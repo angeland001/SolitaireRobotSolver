@@ -13,9 +13,16 @@ MenuNavigator drives from whatever screen is showing to a target:
   rewards     "Challenge Rewards" (after a win, a loss, or the clock): tap Claim
   end_match   "End Match?" (after the loop pressed Finish): tap End Now
   paused      "Game Paused" (bumped by mistake): tap Resume
+  match       "Challenger Match" pop-up (prize pool, entry fee) after a list Play: its Play
+              (its X when heading for the main menu). Before main_menu: the menu shows through.
   challenger  tap the "Pick a Suit" panel (panels come in random order), then Select
-  main_menu   check the 20-gem row is where it always is, then tap its Play
-  unknown     loading screens and animations: wait (menus.unknown_timeout_s at most)
+  main_menu   find the chosen game's row by its entry-fee label (menus.games; --game),
+              scrolling the list if it isn't on screen, then tap that row's Play
+  board       a game in progress (the Pause button): heading for a game, that's it; heading for
+              the main menu, report it (main.replay then plays on). Never tapped.
+  unknown     loading screens and transition animations: wait; after unknown_tap_after_s, tap
+              a neutral spot (unknown_tap) every unknown_tap_every_s, since some transitions
+              move on when tapped (menus.unknown_timeout_s at most)
 
 go("game") returns once a game has started (the challenger screen was left after
 Select); go("main_menu") stops at the main menu (after the last game's Claim).
@@ -45,19 +52,34 @@ class MenuReader:
         self.cfg = settings["menus"]
         tdir = repo_path(self.cfg["templates_dir"])
         self.templates = {}
-        for name in list(self.cfg["screens"]) + list(self.cfg["parts"]):
+        names = list(self.cfg["screens"]) + list(self.cfg["parts"])
+        names += [f"game_{g}" for g in self.cfg.get("games", {})]
+        for name in names:
             img = cv2.imread(str(tdir / f"{name}.png"))
             if img is None:
                 raise FileNotFoundError(f"menu template {name}.png missing in {tdir}: "
                                         "run tools/make_menu_templates.py")
             self.templates[name] = img
         self.threshold = self.cfg["match_threshold"]
+        # where each game label's white amount text sits inside its template (see game_label)
+        self.text_span = {n: self.white_span(t) for n, t in self.templates.items() if n.startswith("game_")}
 
-    def find(self, img: np.ndarray, name: str) -> tuple[float, tuple[int, int]]:
+    @staticmethod
+    def white_span(img: np.ndarray) -> tuple[int, int] | None:
+        """First and last column with near-white text (>= 3 px tall) in img, or None."""
+        cols = np.flatnonzero(((img.min(axis=2) > 200).sum(axis=0)) >= 3)
+        return (int(cols[0]), int(cols[-1])) if len(cols) else None
+
+    def find(self, img: np.ndarray, name: str, search: list | None = None) -> tuple[float, tuple[int, int]]:
         """Best score of template `name` and the top-left where it was found (full-size
         px). Searched around its own box (search_margin_px), or in the part's `search`
         box, at menus.match_scale (half size: ~4x faster, still sharp enough for titles)."""
-        entry = {**self.cfg["screens"], **self.cfg["parts"]}[name]
+        if search is not None:
+            entry = {"search": search}
+        elif name.startswith("game_"):
+            entry = {"search": self.cfg["list_area"]}    # rows scroll: look in the whole list
+        else:
+            entry = {**self.cfg["screens"], **self.cfg["parts"]}[name]
         tpl = self.templates[name]
         th, tw = tpl.shape[:2]
         H, W = img.shape[:2]
@@ -86,6 +108,41 @@ class MenuReader:
                 best = (float(score), (int(round(x0 + fx)), int(round(y0 + fy))))
         return best
 
+    def game_label(self, img: np.ndarray, game: str) -> tuple[float, float] | None:
+        """Centre (full-size px) of `game`'s entry-fee label in the list, or None.
+
+        Labels look alike ("$1" scores 0.88 on "$20"), so the match must clear
+        menus.game_threshold, beat every other game's template on the same spot, and the
+        white amount text across the whole entry-fee column (menus.label_column) must end
+        where it does in the template (menus.text_span_tolerance_px): "$12" holds "$1" plus a
+        digit sticking out to the right, "$33" holds "$3"."""
+        score, loc = self.find(img, f"game_{game}")
+        if score < self.cfg["game_threshold"] or not self._text_fits(img, game, loc):
+            return None
+        th, tw = self.templates[f"game_{game}"].shape[:2]
+        m = 30
+        spot = [loc[0] - m, loc[1] - m, loc[0] + tw + m, loc[1] + th + m]
+        own = self.find(img, f"game_{game}", spot)[0]      # same search as the rivals get
+        for other in self.cfg["games"]:
+            if other == game:
+                continue
+            o_score, o_loc = self.find(img, f"game_{other}", spot)
+            # a rival counts only if its text fits here too ("$1" scores 0.975 on "$12")
+            if o_score >= own and self._text_fits(img, other, o_loc):
+                return None
+        return loc[0] + tw / 2, loc[1] + th / 2
+
+    def _text_fits(self, img: np.ndarray, game: str, loc: tuple[int, int]) -> bool:
+        """The white amount text across the entry-fee column ends where it does in the
+        template found at loc. Right edge only: the icon's highlights are white too (live)."""
+        want = self.text_span[f"game_{game}"]
+        if want is None:
+            return True
+        th = self.templates[f"game_{game}"].shape[0]
+        cx0, cx1 = self.cfg["label_column"]
+        got = self.white_span(img[max(0, loc[1]):loc[1] + th, cx0:cx1])
+        return got is not None and abs(cx0 + got[1] - (loc[0] + want[1])) <= self.cfg["text_span_tolerance_px"]
+
     def found(self, img: np.ndarray, name: str) -> tuple[int, int] | None:
         score, loc = self.find(img, name)
         return loc if score >= self.threshold else None
@@ -111,9 +168,15 @@ class MenuNavigator:
     def __init__(self, reader: MenuReader, grab: Callable[[], np.ndarray | None], executor, settings: dict,
                  log: Callable[[str], None] = print, dry_run: bool = False, mirror=None,
                  aim_check=None, sleep: Callable[[float], None] = time.sleep,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic, game: str | list[str] | None = None):
         self.reader, self.grab, self.executor = reader, grab, executor
         self.cfg = settings["menus"]
+        game = game or self.cfg["game"]
+        self.games = game.split(",") if isinstance(game, str) else list(game)   # in order of preference
+        for g in self.games:
+            if g not in self.cfg["games"]:
+                raise ValueError(f"unknown game {g!r}: one of {', '.join(self.cfg['games'])}")
+        self.game = self.games[0]
         self.mirror_cfg = settings.get("mirror", {})
         self.log, self.dry_run, self.mirror = log, dry_run, mirror
         self.aim_check = aim_check
@@ -145,9 +208,11 @@ class MenuNavigator:
 
     def _tap(self, x: float, y: float, label: str) -> bool:
         """One tap; False if the mirror is gone or the aim check says stop."""
-        action = self.executor.plan_point(x, y, label)
+        return self._do(self.executor.plan_point(x, y, label), "tap it yourself")
+
+    def _do(self, action, by_hand: str) -> bool:
         if self.dry_run:
-            self.log(f"   menu: {action}  (dry run: tap it yourself)")
+            self.log(f"   menu: {action}  (dry run: {by_hand})")
             return True
         if not self._mirror_ok():
             self.log("   menu: no mirror; not tapping")
@@ -185,20 +250,30 @@ class MenuNavigator:
         """Drive to `target` ('game' or 'main_menu'). Returns 'ok', or why it stopped."""
         unknown_since = None
         last = None
+        self.target = target
         while True:
             screen, img = self.look()
             if screen.name != last:
                 self.log(f"   menu screen: {screen.name}")
                 last = screen.name
             if screen.name == "unknown":
-                unknown_since = unknown_since if unknown_since is not None else self.clock()
+                if unknown_since is None:
+                    unknown_since = self.clock()
+                    next_tap = unknown_since + self.cfg.get("unknown_tap_after_s", float("inf"))
                 if self.clock() - unknown_since > self.cfg["unknown_timeout_s"]:
                     return f"no menu screen recognised for {self.cfg['unknown_timeout_s']} s"
+                if img is not None and self.clock() >= next_tap and "unknown_tap" in self.cfg:
+                    # a transition screen: a tap on a neutral spot sometimes moves it on
+                    if not self._tap(*self.cfg["unknown_tap"], "tap a neutral spot (transition screen?)"):
+                        return "stopped (no mirror, or at the aim check)"
+                    next_tap = self.clock() + self.cfg["unknown_tap_every_s"]
                 self.sleep(0.5)
                 continue
             unknown_since = None
-            if screen.name == target:
+            if screen.name == target or (screen.name == "board" and target == "game"):
                 return "ok"
+            if screen.name == "board":
+                return "a game board is up"
             self.sleep(self.cfg["settle_s"])          # let the pop-up finish arriving
             result = self._handle(screen.name)
             if result == "game_started":
@@ -214,13 +289,80 @@ class MenuNavigator:
             labels = {"ad": "close the ad (red X)", "rewards": "Claim", "end_match": "End Now", "paused": "Resume"}
             return self._tap_until_left(name, *screens[name]["tap"], labels[name])
         if name == "main_menu":
-            _, img = self.look()
-            if img is None or self.reader.found(img, "gem20_row") is None:
-                return "main menu, but the 20-gem row isn't where it always is: not tapping Play"
-            return self._tap_until_left("main_menu", *self.cfg["parts"]["gem20_row"]["tap"], "Play (20-gem game)")
+            return self._play_game()
+        if name == "match":
+            if getattr(self, "target", "game") == "game":
+                return self._tap_until_left("match", *screens["match"]["tap"], "Play (Challenger Match pop-up)")
+            return self._tap_until_left("match", *screens["match"]["close"], "close the Challenger Match pop-up (X)")
         if name == "challenger":
             return self._challenger()
         return f"don't know what to do on the {name} screen"
+
+    # ---- the game list ---------------------------------------------------------
+    def _play_y(self, img) -> float | None:
+        """y of the chosen game's Play button on this image, or None if its row isn't shown."""
+        c = self.reader.game_label(img, self.game)
+        return None if c is None else c[1] + self.cfg["games"][self.game].get("play_dy", self.cfg["play_dy"])
+
+    def _scroll(self, dy: float, img) -> np.ndarray | None:
+        """Drag the list so its content moves up by dy px (negative: down). Returns the
+        settled image, or None when the list didn't move (its end, or no picture)."""
+        x0, y0 = self.cfg["scroll_from"]
+        if dy < 0:                                   # start low enough to drag downwards
+            y0 = self.cfg["scroll_to"][1]
+        action = self.executor.plan_drag(x0, y0, x0, y0 - dy, f"scroll the game list ({'down' if dy > 0 else 'up'})")
+        if not self._do(action, "scroll it yourself"):
+            return None
+        deadline = self.clock() + (60.0 if self.dry_run else 0.0)
+        while True:
+            self.sleep(self.cfg["scroll_settle_s"])
+            _, now = self.look()
+            if now is None:
+                return None
+            if self._list_moved(img, now) or self.clock() >= deadline:
+                break
+        return now if self._list_moved(img, now) else None
+
+    def _list_moved(self, a, b) -> bool:
+        x0, y0, x1, y1 = self.cfg["list_area"]
+        return float(np.mean(cv2.absdiff(a[y0:y1, x0:x1], b[y0:y1, x0:x1]))) > 4.0
+
+    def _play_game(self) -> str:
+        """The first of the chosen games (--game a,b) that's in the list: tap its Play."""
+        for g in self.games:
+            self.game = g
+            result = self._play_one_game()
+            if not result.endswith("(scrolled both ways)"):
+                return result
+            if g != self.games[-1]:
+                self.log(f"   menu: no {g} game in the list; trying {self.games[self.games.index(g) + 1]}")
+        return result
+
+    def _play_one_game(self) -> str:
+        """Find the chosen game's row (scrolling: down first, then up), tap its Play."""
+        name = f"Play ({self.game})"
+        lo, hi = self.cfg["play_y_range"]
+        _, img = self.look()
+        for direction in (+1, -1):
+            for _ in range(self.cfg["max_scrolls"] + 1):
+                if img is None:
+                    return "main menu, but no picture"
+                y = self._play_y(img)
+                if y is not None and lo <= y <= hi:
+                    return self._tap_until_left("main_menu", self.cfg["play_x"], y, name)
+                if y is not None:                     # row half hidden: bring it to the middle
+                    moved = self._scroll(y - (lo + hi) / 2, img)
+                else:
+                    step = self.cfg["scroll_from"][1] - self.cfg["scroll_to"][1]
+                    moved = self._scroll(direction * step, img)
+                if moved is None:
+                    if y is not None:
+                        return f"the {self.game} row is on screen but its Play couldn't be brought into reach"
+                    break                             # end of the list this way: turn round
+                img = moved
+                if self.reader.classify(img).name != "main_menu":
+                    return "left the main menu while scrolling the game list"
+        return f"the {self.game} game isn't in the main menu's list (scrolled both ways)"
 
     def _challenger(self) -> str:
         _, img = self.look()

@@ -5,6 +5,7 @@ check the board changed the way it should, repeat.
   python -m solitaire.main             the plotter plays
   python -m solitaire.main --replay 3  plays 3 games in a row, tapping through the app's
                                        menus between them (start on any menu screen; README §3.6)
+  ... --replay 3 --game gem1200        picks another row of the game list (settings menus.games)
 
 Start it on a dealt board (menus and the pre-game screen are for a person).
 Stop it any time with Ctrl+C; the pencil lifts and parks on the zero.
@@ -382,6 +383,13 @@ def replay(nav, play_one: Callable[[], str], games: int, log: Callable[[str], No
             return f"menus before game {g}: {result}"
         log(f"\n{'=' * 16} GAME {g}/{games} {'=' * 16}")
         reason = play_one()
+        for _ in range(3):
+            # Stopped on unreadable boards while the game is still on (2026-12-04): play on
+            # with a fresh solver instead of going to the menus.
+            if not reason.startswith("no stable board") or nav.look()[0].name != "board":
+                break
+            log("   the game board is still up: playing on")
+            reason = play_one()
         if not reason.startswith(GAME_OVER):
             return f"game {g} stopped: {reason}"
     result = nav.go("main_menu")
@@ -474,7 +482,25 @@ def main():
                     help="skip hovering over the first target and asking before the first tap")
     ap.add_argument("--replay", type=int, nargs="?", const=settings["replay"]["max_games"], metavar="N",
                     help=f"play N games in a row through the app's menus (default {settings['replay']['max_games']})")
+    games = settings["menus"]["games"]
+    ap.add_argument("--game", default=settings["menus"]["game"], metavar="NAME[,NAME...]",
+                    help=f"which game in the main menu's list --replay plays: {', '.join(games)} "
+                         f"(default {settings['menus']['game']}); a,b = a if it's in the list, else b")
     args = ap.parse_args()
+    unknown = [g for g in args.game.split(",") if g not in games]
+    if unknown:
+        ap.error(f"unknown game {', '.join(unknown)}: one of {', '.join(games)}")
+    for g in args.game.split(","):
+        missing = [n for n in games[g].get("needs", []) if n not in games]
+        if missing:
+            ap.error(f"{g} can't be told apart from {', '.join(missing)} until that row is added "
+                     f"(tools/add_game.py {missing[0]} ...)")
+    if args.replay and any(games[g].get("cash") for g in args.game.split(",")) and not args.dry_run:
+        # Cash games cost real money per entry: never start one without the owner saying so.
+        answer = input(f"'{args.game}' has a cash entry fee: {args.replay} game(s) will spend real money. "
+                       "Type yes to go on: ")
+        if answer.strip().lower() != "yes":
+            sys.exit("not started")
 
     # Heavy imports here, so `--help` and the tests don't load YOLO or open ports.
     from solitaire.calibration import Axes, Calibration
@@ -544,7 +570,7 @@ def main():
             return None if name == "unknown" else name
 
         nav = (MenuNavigator(menus, grab_screen, executor, settings, log=log, dry_run=args.dry_run,
-                             mirror=source, aim_check=aim_check) if menus else None)
+                             mirror=source, aim_check=aim_check, game=args.game) if menus else None)
 
         def plotter_reason(e) -> str:
             reason = f"plotter error: {e}"

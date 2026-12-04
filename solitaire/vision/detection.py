@@ -12,6 +12,7 @@ class Detection:
     y1_px: float
     x2_px: float
     y2_px: float
+    shimmer: float | None = None   # share of colourful non-red pixels in the box (bonus-suit cards shimmer); None = not measured
 
     @property
     def is_facedown(self) -> bool:

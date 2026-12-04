@@ -75,9 +75,14 @@ vision:
   workers: 2
   weights: models/cards.pt    # best weights copied here after training
   conf_threshold: 0.5
+  fallback_conf: 0.25         # weaker boxes kept where no confident box overlaps them: bonus-suit cards shimmer and score low (a lone 6d at 0.40, 2026-12-04)
+  fallback_max_overlap: 0.3   # "overlaps" = intersection over the smaller box above this
 
 repair:
   # StateBuilder fixes for misreads the rules pin down (README §4.2).
+  shimmer_min: 0.11          # a card this shimmery is a bonus-suit card (plain <= 0.07, shimmering 0.14-0.55 live, 2026-12-04)
+  bonus_min_cards: 3          # the bonus suit = what most shimmering cards read as: needs this many ...
+  bonus_min_share: 0.6        # ... and this share of them agreeing
   duplicate_conf_margin: 0.15 # a card read twice: rename the weaker copy to its same-colour sibling only if it is this much less confident (live case: 0.69 vs 0.95)
 
 stability:
@@ -167,18 +172,50 @@ menus:
   settle_s: 1.0               # wait after recognising a screen before tapping it (pop-up animations)
   change_timeout_s: 8.0       # after a tap, wait this long for the screen to change; else tap again
   tap_tries: 3                # taps on one screen that change nothing before giving up
-  unknown_timeout_s: 90       # an unrecognised screen (loading, win animation) for this long = stop
+  unknown_timeout_s: 90
+  unknown_tap_after_s: 6.0    # an unknown screen (loading, transition animations) this long gets a tap ...
+  unknown_tap_every_s: 6.0    # ... repeated this often (owner: transitions sometimes move on when tapped)
+  unknown_tap: [820, 300]     # where: on a game board that's empty felt between the timer and the foundations, so it never moves a card       # an unrecognised screen (loading, win animation) for this long = stop
   screens:                    # checked in this order; the first found wins
     ad:         {from: "Ad example One.PNG", box: [1277, 46, 1377, 146], tap: [1327, 96], nudges: [[0, 0], [0, -30], [0, -45]]}  # red X, top right; never tap the ad itself. Retries go UP inside the ~50 px circle: on 2026-12-04 three centre taps landed just below the X (it's outside the calibration grid, so the mapping there is extrapolated)
     rewards:    {from: "Game screen after ending match.PNG", box: [411, 796, 1228, 873], tap: [819, 1505]}  # "Challenge Rewards" -> Claim
     end_match:  {from: "Game asking to finish screen.PNG", box: [575, 822, 1064, 899], tap: [562, 1444]}    # "End Match?" -> End Now
     paused:     {from: "Game paused screen.PNG", box: [524, 478, 1115, 555], tap: [819, 1834]}             # "Game Paused" -> Resume
     challenger: {from: "Challenger bonus select.PNG", box: [339, 246, 1300, 319]}                           # "Challenger Bonus Selection"
-    main_menu:  {from: "Main Menu Screen with Game list.PNG", box: [668, 688, 951, 745]}                    # "SPIN & WIN" header
+    match:      {from: "Challenger Match popup.PNG", box: [480, 530, 1160, 620], tap: [820, 1718], close: [1285, 570]}  # "Challenger Match" pop-up after a list Play (2026-12-04): Play, or X when heading for the main menu
+    board:      {from: "Game board.PNG", box: [295, 2070, 480, 2290]}                                    # a game in progress: the Pause button (never tapped; 2026-12-04 a "neutral" tap on a board opened Pause)
+    main_menu:  {from: "Main Menu Screen with Game list.PNG", box: [1225, 2140, 1380, 2300]}                # bottom bar "RESULTS" (fixed; "SPIN & WIN" scrolls with the list)
   parts:
-    gem20_row:  {from: "Main Menu Screen with Game list.PNG", box: [1140, 1835, 1310, 1910], tap: [1209, 1978]}  # "20" gem entry fee -> its Play (only this row is ever played)
     pick_suit:  {from: "Challenger bonus select.PNG", box: [699, 401, 940, 452], search: [250, 300, 1400, 2000], tap_offset: [0, 190]}  # panels come in random order
   select_button: [819, 2209]  # challenger screen, after picking a panel
+  # The main menu's game list. A game is found by its entry-fee label (gem or cash icon + amount),
+  # anywhere in list_area; its Play button is at play_x, play_dy below the label's centre. If the
+  # row isn't on screen, the list is scrolled (pencil drag) down, then up, max_scrolls each way.
+  # `--game NAME` picks one (default `game`), or `--game free,gem20`: the first of those that's in the list.
+  # cash: true games ask before the session starts. Add a row: tools/add_game.py NAME [--cash] (README §3.6).
+  # play_dy per game overrides the shared one (free: the label IS the button).
+  game: gem20
+  games:
+    gem20:   {from: "Main Menu Screen with Game list.PNG", box: [1140, 1835, 1310, 1910]}            # 20 gems
+    gem1200: {from: "Main Menu Screen with Game list.PNG", box: [1125, 1464, 1300, 1526]}            # 1.2K gems
+    cash1:   {from: "Main Menu Screen with Game list.PNG", box: [1146, 1089, 1274, 1141], cash: true}   # $1
+    cash20:  {from: "Main Menu top of list.PNG", box: [1130, 1850, 1295, 1906], cash: true}          # $20
+    cash33:  {from: "Main Menu top of list.PNG", box: [1130, 1469, 1295, 1526], cash: true}          # $33
+    free:    {from: "Main Menu top of list.PNG", box: [1130, 1188, 1300, 1262], play_dy: 0}          # green "Free" button (top row, only sometimes)
+    cash3:   {from: "Main Menu cash3.PNG", box: [1127, 1090, 1293, 1146], cash: true}                  # $3 (added by tools/add_game.py)
+    cash7:   {from: "Main Menu cash12.PNG", box: [1127, 1601, 1293, 1657], cash: true}                 # $7 (the tool first saved this as cash12)
+    cash12:  {from: "Main Menu cash12.PNG", box: [1127, 1223, 1293, 1279], cash: true}                 # $12
+  list_area: [1060, 1005, 1380, 2050]   # where entry-fee labels are looked for (x0, y0, x1, y1)
+  game_threshold: 0.92        # stricter than match_threshold: "$1" scores 0.88 on "$20" (and must beat the other labels there too)
+  label_column: [1070, 1360]  # x range of the entry-fee column: the white amount text across it must span what the template's does
+  text_span_tolerance_px: 12  # ... within this ("$12" = "$1" + a ~40 px digit; "$33" = "$3" + one)
+  play_x: 1209
+  play_dy: 106                # Play button centre below the entry-fee label's centre
+  play_y_range: [990, 1995]   # (was 2030: a Play at 2015 ignored the first tap, 2026-12-04) a Play button outside this (half hidden under the header or the bottom bar) isn't tapped: scroll first
+  scroll_from: [620, 1750]    # drag on the prize-pool side of the rows (no buttons there); this direction shows rows further down
+  scroll_to: [620, 1250]
+  scroll_settle_s: 3.0        # wait after a drag for the list to stop moving
+  max_scrolls: 6              # drags each way before giving up
   fallback_panel: [819, 600]  # top panel, if "Pick a Suit" isn't found
 
 replay:
