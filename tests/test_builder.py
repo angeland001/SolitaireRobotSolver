@@ -107,3 +107,35 @@ def test_no_bonus_suit_without_enough_shimmering_cards():
     shiny(s, 0, 0, 0.3); shiny(s, 1, 0, 0.3)
     StateBuilder._repair_bonus_suit(s, {"shimmer_min": 0.11, "bonus_min_cards": 3, "bonus_min_share": 0.6})
     assert s.repairs == []
+
+
+def _column(labels: str, y0: float = 650, step: float = 78, skip: int | None = None):
+    """Face-up cards with real strip positions; `skip`: index of a card the detector missed."""
+    from solitaire.state import Card, PlacedCard
+    from solitaire.vision.detection import Detection
+    out = []
+    for k, w in enumerate(labels.split()):
+        if k != skip:
+            out.append(PlacedCard(Card.parse(w), Detection(w, 0.9, 550, y0 + k * step, 700, y0 + k * step + 230)))
+    return out
+
+
+def test_a_card_the_detector_missed_is_put_back_in_its_gap():
+    # 2026-12-04 live cash1: the shimmering 4c between 5d and 3h wasn't detected; 4s is up.
+    s = board(["Kh Qc"], foundations="3d 4s Ac 2h")
+    s.tableau[2].faceup = _column("9h 8c 7d 6c 5d 4c 3h", skip=5)
+    StateBuilder._repair_gaps(s)
+    StateBuilder._check_rules(s)
+    col = s.tableau[2].faceup
+    assert [str(p) for p in col] == ["9h", "8c", "7d", "6c", "5d", "4c", "3h"] and s.is_valid
+    assert col[5].det.y1_px == 650 + 5 * 78 and s.repairs == [("column 3", "nothing", "4c")]
+
+
+def test_no_card_put_back_without_a_gap_or_with_two_candidates():
+    s = board(["Kh Qc"], foundations="3d 4s Ac 2h")
+    s.tableau[2].faceup = _column("9h 8c 7d 6c 5d 3h")              # 3h right under 5d: a misread, not a gap
+    StateBuilder._repair_gaps(s)
+    two = board(["Kh Qc"], foundations="3d Ac 2h")                    # 4s not up: 4c or 4s
+    two.tableau[2].faceup = _column("9h 8c 7d 6c 5d 4c 3h", skip=5)
+    StateBuilder._repair_gaps(two)
+    assert s.repairs == [] and two.repairs == []

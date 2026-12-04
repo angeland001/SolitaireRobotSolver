@@ -173,6 +173,8 @@ menus:
   change_timeout_s: 8.0       # after a tap, wait this long for the screen to change; else tap again
   tap_tries: 3                # taps on one screen that change nothing before giving up
   unknown_timeout_s: 90
+  max_interruptions: 10       # pop-ups over the main menu while looking for the game's row, before giving up
+  board_wait_s: 90            # after a game ended (or after a menu tap), a board still up is waited out this long
   unknown_tap_after_s: 6.0    # an unknown screen (loading, transition animations) this long gets a tap ...
   unknown_tap_every_s: 6.0    # ... repeated this often (owner: transitions sometimes move on when tapped)
   unknown_tap: [820, 300]     # where: on a game board that's empty felt between the timer and the foundations, so it never moves a card       # an unrecognised screen (loading, win animation) for this long = stop

@@ -74,8 +74,8 @@ class FakeApp:
         self.taps = []
 
     def grab(self):
-        if self.pending:
-            return _shot("loading") if self.pending.pop(0) == "loading" else self._img(self.screen)
+        if self.pending:            # frames shown before `screen`: "loading", or any screen's name
+            return self._img(self.pending.pop(0))
         return self._img(self.screen)
 
     def _img(self, name):
@@ -310,3 +310,55 @@ def test_replay_plays_on_when_the_board_is_still_up(reader):
 
     assert replay(nav_for(app, reader), play_one, 1, lambda m: None) == "1 games played"
     assert len(games) == 2
+
+
+def test_the_won_board_is_waited_out_not_played_again(reader):
+    # Live cash1 2026-12-04: the won board stayed up and was taken for game 3.
+    app = FakeApp("main_menu")
+    app._img = lambda name: _shot(name)
+    games = []
+
+    def play_one():
+        games.append(app.screen)
+        app.screen, app.pending = "rewards", ["board"] * 8     # the finished board lingers
+        return "won"
+
+    assert replay(nav_for(app, reader), play_one, 2, lambda m: None) == "2 games played"
+    assert games == ["board", "board"] and app.taps.count("Select") == 2 and app.screen == "main_menu"
+
+
+def test_a_board_flashing_up_before_the_challenger_screen_is_not_the_game(reader):
+    # Live cash1 2026-12-04: a board showed between the match Play and the challenger screen.
+    app = FakeApp("match")
+    app._img = lambda name: _shot(name)
+    tap = app.tap
+
+    def tap_then_flash(x, y, label):
+        tap(x, y, label)
+        if app.screen == "challenger" and label.startswith("Play"):
+            app.pending = ["board"] * 3
+    app.tap = tap_then_flash
+    assert nav_for(app, reader).go("game") == "ok"
+    assert app.screen == "board" and app.taps[-1] == "Select"
+
+
+def test_a_board_that_never_leaves_is_reported(reader):
+    app = FakeApp("board")
+    app._img = lambda name: _shot(name)
+    result = nav_for(app, reader).go("game", board_ok=False)
+    assert result.startswith("a game board stayed up") and app.taps == []
+
+
+def test_a_pop_up_while_scrolling_is_waited_out_without_taps(reader):
+    # Live cash1 replay 2026-12-04: a pop-up came over the menu after the first drag and the
+    # session stopped. Now it's waited out (no neutral tap: on the menu that's the SALE icon).
+    app = FakeApp("menu_top")                           # no 20-gem row: it must scroll
+    drag = app.drag
+
+    def drag_then_pop_up(y0, y1):
+        drag(y0, y1)
+        app.pending = ["loading"] * 7                   # stands in for the pop-up (unknown screen)
+    app.drag = drag_then_pop_up
+    assert nav_for(app, reader).go("game") == "ok"
+    assert not [t for t in app.taps if "neutral" in t]
+    assert app.taps.count("Select") == 1

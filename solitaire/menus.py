@@ -19,10 +19,13 @@ MenuNavigator drives from whatever screen is showing to a target:
   main_menu   find the chosen game's row by its entry-fee label (menus.games; --game),
               scrolling the list if it isn't on screen, then tap that row's Play
   board       a game in progress (the Pause button): heading for a game, that's it; heading for
-              the main menu, report it (main.replay then plays on). Never tapped.
+              the main menu, report it. Never tapped. After a game ended (board_ok=False) or
+              once go() has tapped, a board is waited out instead (board_wait_s at most).
   unknown     loading screens and transition animations: wait; after unknown_tap_after_s, tap
               a neutral spot (unknown_tap) every unknown_tap_every_s, since some transitions
-              move on when tapped (menus.unknown_timeout_s at most)
+              move on when tapped (menus.unknown_timeout_s at most). Not when the last known
+              screen was the main menu (pop-ups there come and go; the spot is the SALE icon):
+              a pop-up while scrolling the list is waited out and the search starts over.
 
 go("game") returns once a game has started (the challenger screen was left after
 Select); go("main_menu") stops at the main menu (after the last game's Claim).
@@ -246,10 +249,17 @@ class MenuNavigator:
         return f"'{label}' did nothing {tries} times on the {screen} screen"
 
     # ---- driving ---------------------------------------------------------------
-    def go(self, target: str) -> str:
-        """Drive to `target` ('game' or 'main_menu'). Returns 'ok', or why it stopped."""
-        unknown_since = None
-        last = None
+    def go(self, target: str, board_ok: bool = True) -> str:
+        """Drive to `target` ('game' or 'main_menu'). Returns 'ok', or why it stopped.
+        board_ok=False: the board on screen is the game that just ended (2026-12-04, cash1:
+        the won board stayed up and was taken for the next game), so wait up to
+        board_wait_s for it to give way instead of accepting or reporting it. A board seen
+        after this call has tapped is never the game either (cash1: one flashed up between
+        Play and the challenger screen); only the challenger's Select starts one."""
+        unknown_since = board_since = None
+        last = known = None
+        interruptions = 0
+        taps0 = self.taps
         self.target = target
         while True:
             screen, img = self.look()
@@ -262,7 +272,10 @@ class MenuNavigator:
                     next_tap = unknown_since + self.cfg.get("unknown_tap_after_s", float("inf"))
                 if self.clock() - unknown_since > self.cfg["unknown_timeout_s"]:
                     return f"no menu screen recognised for {self.cfg['unknown_timeout_s']} s"
-                if img is not None and self.clock() >= next_tap and "unknown_tap" in self.cfg:
+                # Never over the main menu: there (820, 300) is the SALE shop icon, and its
+                # pop-ups come and go by themselves (2026-12-04, cash1 replay).
+                if (img is not None and self.clock() >= next_tap and "unknown_tap" in self.cfg
+                        and known != "main_menu"):
                     # a transition screen: a tap on a neutral spot sometimes moves it on
                     if not self._tap(*self.cfg["unknown_tap"], "tap a neutral spot (transition screen?)"):
                         return "stopped (no mirror, or at the aim check)"
@@ -270,16 +283,31 @@ class MenuNavigator:
                 self.sleep(0.5)
                 continue
             unknown_since = None
-            if screen.name == target or (screen.name == "board" and target == "game"):
-                return "ok"
+            known = screen.name
             if screen.name == "board":
-                return "a game board is up"
+                if board_ok and self.taps == taps0:
+                    return "ok" if target == "game" else "a game board is up"
+                if board_since is None:
+                    board_since = self.clock()
+                if self.clock() - board_since > self.cfg["board_wait_s"]:
+                    return f"a game board stayed up for {self.cfg['board_wait_s']:.0f} s"
+                self.sleep(0.5)
+                continue
+            board_since = None
+            if screen.name == target:
+                return "ok"
             self.sleep(self.cfg["settle_s"])          # let the pop-up finish arriving
             result = self._handle(screen.name)
             if result == "game_started":
                 if target == "game":
                     return "ok"
                 return "a game started while heading for the main menu"
+            if result == "interrupted":
+                interruptions += 1
+                if interruptions > self.cfg.get("max_interruptions", 10):
+                    return f"the main menu was interrupted {interruptions - 1} times"
+                self.log("   menu: something came up over the main menu: waiting, then searching again")
+                continue
             if result != "ok":
                 return result
 
@@ -361,7 +389,7 @@ class MenuNavigator:
                     break                             # end of the list this way: turn round
                 img = moved
                 if self.reader.classify(img).name != "main_menu":
-                    return "left the main menu while scrolling the game list"
+                    return "interrupted"            # a pop-up over the menu: go() waits it out
         return f"the {self.game} game isn't in the main menu's list (scrolled both ways)"
 
     def _challenger(self) -> str:

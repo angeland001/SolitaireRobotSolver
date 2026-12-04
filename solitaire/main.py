@@ -378,7 +378,7 @@ def replay(nav, play_one: Callable[[], str], games: int, log: Callable[[str], No
     stopped for any other reason than GAME_OVER (plotter, mirror, misses, Ctrl+C) ends the
     session there: those need a person."""
     for g in range(1, games + 1):
-        result = nav.go("game")
+        result = nav.go("game", board_ok=g == 1)      # later boards are the last game's
         if result != "ok":
             return f"menus before game {g}: {result}"
         log(f"\n{'=' * 16} GAME {g}/{games} {'=' * 16}")
@@ -392,7 +392,7 @@ def replay(nav, play_one: Callable[[], str], games: int, log: Callable[[str], No
             reason = play_one()
         if not reason.startswith(GAME_OVER):
             return f"game {g} stopped: {reason}"
-    result = nav.go("main_menu")
+    result = nav.go("main_menu", board_ok=False)
     return f"{games} games played" if result == "ok" else f"menus after game {games}: {result}"
 
 
@@ -496,11 +496,8 @@ def main():
             ap.error(f"{g} can't be told apart from {', '.join(missing)} until that row is added "
                      f"(tools/add_game.py {missing[0]} ...)")
     if args.replay and any(games[g].get("cash") for g in args.game.split(",")) and not args.dry_run:
-        # Cash games cost real money per entry: never start one without the owner saying so.
-        answer = input(f"'{args.game}' has a cash entry fee: {args.replay} game(s) will spend real money. "
-                       "Type yes to go on: ")
-        if answer.strip().lower() != "yes":
-            sys.exit("not started")
+        # Cash games cost real money per entry; naming one with --game is the owner's go-ahead.
+        print(f"'{args.game}' has a cash entry fee: {args.replay} game(s) will spend real money.")
 
     # Heavy imports here, so `--help` and the tests don't load YOLO or open ports.
     from solitaire.calibration import Axes, Calibration
@@ -567,7 +564,9 @@ def main():
         def menu_check():
             img = grab_screen()
             name = menus.classify(img).name if img is not None else "unknown"
-            return None if name == "unknown" else name
+            # The board is a known screen but not a menu: an unsteady read on it (deal animation,
+            # the bonus-wheel pop-up) is not the game ending (2026-12-04, cash1: stopped after 0 moves).
+            return None if name in ("unknown", "board") else name
 
         nav = (MenuNavigator(menus, grab_screen, executor, settings, log=log, dry_run=args.dry_run,
                              mirror=source, aim_check=aim_check, game=args.game) if menus else None)

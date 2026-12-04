@@ -70,6 +70,7 @@ class StateBuilder:
         waste.sort(key=lambda p: p.det.x1_px)
         state = GameState(foundations, waste, stock, tableau, issues)
         self._repair_bonus_suit(state, self.repair)
+        self._repair_gaps(state)
         self._repair_runs(state)
         self._repair_duplicates(state, self.repair["duplicate_conf_margin"])
         self._repair_buried(state)
@@ -191,6 +192,41 @@ class StateBuilder:
             if len(fits) == 1:
                 col.faceup[0] = PlacedCard(fits[0], col.faceup[0].det)
                 state.repairs.append((f"column {ci}", str(here), str(fits[0])))
+
+    @staticmethod
+    def _repair_gaps(state: GameState) -> None:
+        """Put back a covered card the detector missed entirely.
+
+        Two face-up cards in a column that are two ranks apart in the same colour (5d over
+        3h) with twice the usual strip spacing between them have exactly one card missing:
+        rank in between, other colour. If only one such card is nowhere else on the board,
+        it gets a box over the gap (conf 0: not seen, inferred). 2026-12-04 live cash1: the
+        shimmering bonus 4c between 5d and 3h wasn't detected at all, the board stayed
+        unreadable and the game stopped with 2:42 left."""
+        steps = [b.det.y1_px - a.det.y1_px for col in state.tableau
+                 for a, b in zip(col.faceup, col.faceup[1:]) if b.card.can_stack_on(a.card)]
+        steps = sorted(x for x in steps if x > 0)
+        if not steps:
+            return
+        step = steps[len(steps) // 2]
+        for ci, col in enumerate(state.tableau, 1):
+            for i in range(len(col.faceup) - 1, 0, -1):
+                upper, lower = col.faceup[i - 1], col.faceup[i]
+                a, b = upper.card, lower.card
+                if b.can_stack_on(a) or b.rank != a.rank - 2 or b.is_red != a.is_red:
+                    continue
+                if not 1.6 * step <= lower.det.y1_px - upper.det.y1_px <= 2.4 * step:
+                    continue
+                elsewhere = set(state.visible_cards()) | state.foundation_cards()
+                fits = [Card(a.rank - 1, s) for s in ("cs" if a.is_red else "dh")
+                        if Card(a.rank - 1, s) not in elsewhere]
+                if len(fits) != 1:
+                    continue
+                u = upper.det
+                y1 = (u.y1_px + lower.det.y1_px) / 2
+                det = Detection(str(fits[0]), 0.0, u.x1_px, y1, u.x2_px, lower.det.y1_px)
+                col.faceup.insert(i, PlacedCard(fits[0], det))
+                state.repairs.append((f"column {ci}", "nothing", str(fits[0])))
 
     @staticmethod
     def _repair_runs(state: GameState) -> None:
