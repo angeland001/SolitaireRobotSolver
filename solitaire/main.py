@@ -8,10 +8,14 @@ Start it on a dealt board (menus and the pre-game screen are for a person).
 Stop it any time with Ctrl+C; the pencil lifts and parks on the zero.
 
 The loop stops when the board is won (or no face-down card is left: the app then
-sorts the rest onto the foundations by itself), when the solver is stuck (it presses Finish
+sorts the rest onto the foundations by itself; at the takeover position, stock and
+waste empty too, it first waits game.takeover_wait_s for that), when the solver is stuck (it presses Finish
 first if game.press_finish), when no stable board can be read game.max_unreadable
 times in a row, or when a move leaves the board unchanged more than
 game.max_missed_moves times (the tap didn't register: check pen-down, or re-zero).
+
+When the mirror drops (black, frozen or no picture; solitaire/capture/watch.py) it
+pauses instead of touching the screen, and stops if it isn't back within mirror.wait_s.
 """
 import argparse
 import sys
@@ -24,7 +28,7 @@ from solitaire.config import load_settings, repo_path
 from solitaire.executor import Action, Executor
 from solitaire.solver import Move, Solver
 from solitaire.solver.moves import FOUNDATION, TABLEAU, WASTE
-from solitaire.state import GameState, StableReader
+from solitaire.state import Column, GameState, StableReader
 
 
 def landed(move: Move, before: GameState, after: GameState) -> bool:
@@ -58,7 +62,20 @@ def may_trigger_auto_finish(move: Move, state: GameState) -> bool:
             and bool(state.tableau[move.src_index].facedown))
 
 
+def at_takeover(state: GameState, max_waste: int = 0) -> bool:
+    """Stock empty, at most `max_waste` cards on the waste (counted, since the detector
+    only sees the top one), no face-down tableau card: from here the app plays the rest
+    by itself (README §6: seen with 1 waste card on 2026-11-24 and 2026-12-04)."""
+    from solitaire.solver.memory import talon_size
+    return state.stock is None and talon_size(state) <= max_waste and facedown_left(state) == 0
+
+
+def foundation_count(state: GameState) -> int:
+    return sum(p.card.rank for p in state.foundations if p)
+
+
 AUTO_WON = "won (the app sorted the rest of the board by itself)"
+MIRROR_LOST = "mirror dropped and didn't come back (mirror.wait_s)"
 
 
 class GameLoop:
@@ -73,9 +90,12 @@ class GameLoop:
                  on_stable: Callable[[GameState], None] | None = None,
                  on_unreadable: Callable[[], None] | None = None,
                  on_mismatch: Callable[[Move, GameState, GameState], None] | None = None,
-                 sleep: Callable[[float], None] = time.sleep):
+                 mirror=None, on_pause: Callable[[str], None] | None = None,
+                 sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic):
         """aim_check: called once, with the raised pencil over the first target; return
-        False to stop (the zero is off). on_stable: sees every board the reader accepts."""
+        False to stop (the zero is off). on_stable: sees every board the reader accepts.
+        mirror: a MirrorWatch (`check()` -> problem or None); None = never pause.
+        on_pause: called with the problem when the loop pauses for the mirror."""
         self.reader, self.solver, self.executor = reader, solver, executor
         self.cfg = settings["game"]
         self.dry_run = dry_run
@@ -85,9 +105,15 @@ class GameLoop:
         self.on_stable = on_stable or (lambda s: None)
         self.on_unreadable = on_unreadable or (lambda: None)
         self.on_mismatch = on_mismatch or (lambda m, b, a: None)
-        self.sleep = sleep
+        self.sleep, self.clock = sleep, clock
+        self.mirror = mirror
+        self.mirror_cfg = settings.get("mirror", {})
+        self.on_pause = on_pause or (lambda problem: None)
         self.moves_made = 0
         self.mismatches = 0
+        self.pauses = 0
+        self.takeover_checked = False   # waited at the takeover position once already
+        self.takeover_waste: int = (settings.get("solver", {}).get("plan") or {}).get("takeover_waste", 0)
 
     def _read_change(self, before: GameState) -> tuple[GameState | None, bool]:
         after, changed = self.reader.read_change(before)
@@ -108,14 +134,69 @@ class GameLoop:
                  f"({r.last_frames} frames)")
 
     def _read(self) -> GameState | None:
-        for _ in range(self.cfg["max_unreadable"]):
+        tries = 0
+        while tries < self.cfg["max_unreadable"]:
             state = self.reader.read()
             if state is not None:
                 self.on_stable(state)
                 return state
+            mirror = self._wait_mirror()
+            if mirror == "lost":
+                return None
+            if mirror == "resumed":
+                continue        # the mirror was down: that read doesn't count
+            tries += 1
             self.log(f"  no stable board yet: {'; '.join(self.reader.last_issues) or 'reads keep changing'}")
         self.on_unreadable()
         return None
+
+    def _wait_mirror(self, ignore_frozen: bool = False) -> str:
+        """'ok' if the mirror shows the live screen, else pause until it does: 'resumed',
+        or 'lost' after mirror.wait_s. Nothing touches the screen while paused.
+        ignore_frozen: a still picture is fine here (the win screen, whose timer has
+        stopped, after the app took over: the loop ends without touching anything)."""
+        if self.mirror is None:
+            return "ok"
+        problem = self.mirror.check()
+        if problem is None or (ignore_frozen and getattr(self.mirror, "kind", None) == "frozen"):
+            return "ok"
+        self.pauses += 1
+        wait = self.mirror_cfg.get("wait_s", 120)
+        self.log(f"   PAUSED: {problem}. Not touching the screen; waiting up to {wait:.0f} s for the mirror")
+        self.on_pause(problem)
+        deadline = self.clock() + wait
+        while self.clock() < deadline:
+            self.sleep(self.mirror_cfg.get("poll_s", 0.5))
+            if self.mirror.check() is None:
+                self.log("   mirror is back; reading the board again before the next touch")
+                return "resumed"
+        self.log(f"   still no mirror after {wait:.0f} s: {self.mirror.problem}")
+        return "lost"
+
+    def _wait_takeover(self, state: GameState) -> tuple[str | None, GameState | None]:
+        """At the takeover position: give the app game.takeover_wait_s to start finishing.
+        Returns (AUTO_WON, None) if it did, else (None, the board to play on)."""
+        wait = self.cfg["takeover_wait_s"]
+        self.log(f"\n{state}\n   TAKEOVER position (stock empty, <= {self.takeover_waste} on the waste, nothing face down): "
+                 f"waiting up to {wait:.1f} s for the app to finish the game")
+        try:
+            after, changed = self.reader.read_change(state, timeout_s=wait)
+        except TypeError:       # a reader without a timeout argument (tests)
+            after, changed = self.reader.read_change(state)
+        if after is not None:
+            self.on_stable(after)
+        if after is None:
+            if self._wait_mirror(ignore_frozen=True) != "ok":
+                return None, self._read()
+            self.log("   the board went unreadable: the app's finishing animation (takeover confirmed)")
+            return AUTO_WON, None
+        if changed and foundation_count(after) > foundation_count(state):
+            self.log("   cards moved to the foundations by themselves: the app is finishing (takeover confirmed)")
+            return AUTO_WON, None
+        if not changed:
+            self.log(f"   the app did NOT take over within {wait:.1f} s; playing on "
+                     "(README §6: the auto-finish condition needs another look)")
+        return None, after
 
     def run(self) -> str:
         """Plays until it stops; returns why it stopped."""
@@ -126,6 +207,12 @@ class GameLoop:
                 return "no stable board (mirror dropped, or a menu is on screen)"
             if state.is_won:
                 return "won"
+            if at_takeover(state, self.takeover_waste) and not self.takeover_checked and self.cfg.get("takeover_wait_s"):
+                self.takeover_checked = True
+                won, state = self._wait_takeover(state)
+                if won:
+                    return won
+                continue
 
             move = self.solver.choose_move(state)
             if move is None and hasattr(self.solver, "release_blocked"):
@@ -138,6 +225,12 @@ class GameLoop:
             if move is None:
                 self.log(f"\n{state}\n   {getattr(self.solver, 'last_plan', '') or 'stuck'}")
                 if self.cfg["press_finish"] and not self.dry_run:
+                    mirror = self._wait_mirror()
+                    if mirror == "lost":
+                        return MIRROR_LOST
+                    if mirror == "resumed":
+                        state = self._read()
+                        continue
                     action = self.executor.plan_button("finish")
                     self.log(f"stuck -> {action}")
                     self.executor.perform(action)
@@ -169,11 +262,31 @@ class GameLoop:
                 if not self.aim_check(action):
                     return "stopped at the aim check"
 
+            mirror = self._wait_mirror()
+            if mirror == "lost":
+                return MIRROR_LOST
+            if mirror == "resumed":
+                state = self._read()    # the board may have changed while the mirror was down
+                continue
+
             t0 = time.monotonic()
             self.executor.perform(action)
             t1 = time.monotonic()
             after, changed = self._read_change(state)
             self._log_timing(t1 - t0)
+            if not changed:
+                # Unreadable or unchanged after a touch: if the mirror dropped, the picture
+                # can't be trusted, so wait for it and look again before calling it a miss
+                # (a retry on a frozen picture would play a second move blind). A still
+                # picture after the last flip may be the app's win screen: no retry follows.
+                mirror = self._wait_mirror(ignore_frozen=after is None and may_trigger_auto_finish(move, state))
+                if mirror == "lost":
+                    return MIRROR_LOST
+                if mirror == "resumed":
+                    after = self._read()
+                    changed = after is not None and after.signature != state.signature
+                    if after is None:
+                        return "no stable board after the mirror came back"
             if after is None:
                 if may_trigger_auto_finish(move, state):
                     self.moves_made += 1
@@ -225,9 +338,19 @@ class GameLoop:
             state = after
 
 
+def no_picture(problem: str) -> GameState:
+    """An empty, invalid board for a frame the source couldn't give."""
+    return GameState([None] * 4, [], None, [Column() for _ in range(7)], issues=[problem])
+
+
 def make_read_state(source, normalizer, detector, builder, recorder=None) -> Callable[[], GameState]:
+    """source: a frame source, or a MirrorWatch around one (its grab returns None when
+    there is no picture)."""
     def read_state() -> GameState:
-        screen = normalizer.normalize(source.grab())
+        frame = source.grab()
+        if frame is None:
+            return no_picture(getattr(source, "problem", None) or "no picture")
+        screen = normalizer.normalize(frame)
         h, w = screen.image.shape[:2]
         state = builder.build(detector.detect(screen.image), w, h)
         if not screen.aspect_ok:
@@ -274,6 +397,16 @@ def make_aim_check(plotter, axes, log: Callable[[str], None]) -> Callable[[Actio
     return aim_check
 
 
+def beep(times: int = 1) -> None:
+    try:
+        import winsound
+        for _ in range(times):
+            winsound.MessageBeep(winsound.MB_ICONHAND)
+            time.sleep(0.4)
+    except (ImportError, RuntimeError):
+        print("", end="", flush=True)
+
+
 def notify_win(log: Callable[[str], None]) -> None:
     """A banner and a few beeps, so you hear it from across the room."""
     log("\n" + "=" * 40 + "\n   GAME WON\n" + "=" * 40)
@@ -299,6 +432,7 @@ def main():
     # Heavy imports here, so `--help` and the tests don't load YOLO or open ports.
     from solitaire.calibration import Axes, Calibration
     from solitaire.capture import ScreenNormalizer, open_source
+    from solitaire.capture.watch import MirrorWatch
     from solitaire.plotter import Grbl, GrblError, PortNotFound, find_port
     from solitaire.state import StateBuilder
     from solitaire.vision import CardDetector
@@ -315,7 +449,7 @@ def main():
         log_file.flush()
 
     cal = Calibration.load()
-    source = open_source(settings["capture"])
+    source = MirrorWatch(open_source(settings["capture"]), settings["mirror"], settings["capture"]["black_threshold"])
     normalizer = ScreenNormalizer(scr, settings["capture"])
     recorder = MisreadRecorder(repo_path(settings["game"]["misread_dir"]))
     reader = StableReader(make_read_state(source, normalizer, CardDetector(), StateBuilder(), recorder), settings)
@@ -351,6 +485,7 @@ def main():
         loop = GameLoop(reader, Solver(settings), Executor(cal, plotter, settings), settings,
                         dry_run=args.dry_run, log=log, on_stable=on_stable,
                         on_unreadable=on_unreadable, on_mismatch=on_mismatch,
+                        mirror=source, on_pause=lambda problem: beep(2),
                         aim_check=None if args.no_aim_check or plotter is None
                         else make_aim_check(plotter, Axes.load(), log))
         t0 = time.monotonic()
@@ -360,10 +495,16 @@ def main():
             reason = "stopped by you (Ctrl+C)"
         except GrblError as e:
             reason = f"plotter error: {e}"
+            if "Timeout" in str(e):
+                # 2026-12-04: GRBL went silent mid-game and stayed silent (not even a banner
+                # on reconnect) until the Arduino was power-cycled.
+                reason += (". If it stays silent: unplug the Arduino's USB and 12 V for ~10 s, "
+                           "check plotter_console.py, then calibrate.py --rezero (the zero is lost)")
         if reason.startswith("won") and settings["game"].get("notify_win", True):
             notify_win(log)
         log(f"\nStopped: {reason}. {loop.moves_made} moves in {time.monotonic() - t0:.0f} s, "
-            f"{loop.mismatches} landed somewhere unexpected, {recorder.saved} misread frames saved. "
+            f"{loop.mismatches} landed somewhere unexpected, {loop.pauses} pauses for the mirror, "
+            f"{recorder.saved} misread frames saved. "
             f"Log: {log_path}")
     finally:
         if plotter is not None:

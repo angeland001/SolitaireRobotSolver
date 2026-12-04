@@ -160,18 +160,30 @@ def is_drag(s: tuple, m: tuple) -> bool:
 
 def evaluate(s: tuple, w: dict) -> float:
     found, cols, talon, _ = s
-    excess = sum(max(0, found[i] - min(found[a], found[b]) - 2) for i, (a, b) in planner.OPPOSITE.items())
     down = sum(len(d) for d, _ in cols)
+    if not down and w.get("takeover") and is_takeover(s, w):
+        # The app plays the rest: every card counts as on its foundation, so foundation moves
+        # made on the way to here gain nothing and only cost their move.
+        return w["foundation"] * 52 + w["empty_column"] * 7 + w["takeover"]
+    excess = sum(max(0, found[i] - min(found[a], found[b]) - 2) for i, (a, b) in planner.OPPOSITE.items())
     empty = sum(1 for d, up in cols if not d and not up)
     return (w["foundation"] * sum(found) - w["unsafe_foundation"] * excess - w["reveal"] * down
             - w["talon_played"] * len(talon) + w["empty_column"] * empty)
 
 
+def is_takeover(s: tuple, w: dict) -> bool:
+    """planner.is_takeover on a world."""
+    _, cols, talon, ptr = s
+    return ptr == len(talon) <= w.get("takeover_waste", 0) and all(not d for d, _ in cols)
+
+
 def first_move_values(root: tuple, first: list[tuple], w: dict, draw_count: int = 3,
                       allow_recycle: bool = True) -> dict[tuple, float]:
     """Beam search over one world (like planner.search). For each move in `first` (the
-    moves playable now), the best line value found that starts with it."""
+    moves playable now), the best line value found that starts with it. With a `takeover`
+    weight, a takeover position ends its line (as in planner.search)."""
     cost = lambda s, m: w["move_cost"] + (w["drag_cost"] if is_drag(s, m) else 0.0)  # noqa: E731
+    terminal = bool(w.get("takeover"))
     e0 = evaluate(root, w)
     seen = {root: 0.0}
     best: dict[tuple, float] = {}
@@ -182,7 +194,8 @@ def first_move_values(root: tuple, first: list[tuple], w: dict, draw_count: int 
         best[m] = cv
         if cv > seen.get(c, NEG):
             seen[c] = cv
-            frontier.append((cv, c, m))
+            if not (terminal and is_takeover(c, w)):
+                frontier.append((cv, c, m))
     for depth in range(1, w["max_depth"]):
         if not frontier:
             break
@@ -196,7 +209,8 @@ def first_move_values(root: tuple, first: list[tuple], w: dict, draw_count: int 
                 if cv <= seen.get(c, NEG):
                     continue
                 seen[c] = cv
-                children[c] = (cv, c, m0)
+                if not (terminal and is_takeover(c, w)):
+                    children[c] = (cv, c, m0)
                 if cv > best[m0]:
                     best[m0] = cv
         frontier = sorted(children.values(), key=lambda t: -t[0])[:w["beam_width"]]
@@ -284,7 +298,7 @@ class SolverV3(Solver):
                  and not self.is_blocked(to_move(state, m))]
         if not first:
             return super().choose_move(state)
-        w = {**self.plan_cfg, "beam_width": self.v3["beam_width"], "max_depth": self.v3["max_depth"]}
+        w = {**self.weights_for(root), "beam_width": self.v3["beam_width"], "max_depth": self.v3["max_depth"]}
 
         t0 = self.clock()
         per_world: list[dict] = []

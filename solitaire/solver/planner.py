@@ -19,6 +19,16 @@ line gains anything, the game is stuck.
 `avoid` holds positions the real game has already been in, so the plan never walks
 back into one (no shuffling cards back and forth across replans).
 
+**Takeover** (README §3.4 "fastest finish"): with the stock empty, at most
+`takeover_waste` cards on the waste (1: seen twice, 2026-11-24 and 2026-12-04) and no
+face-down tableau card, the app plays the rest by itself (any all-face-up board with no
+talon can be won: the lowest card left is always exposed and next on its foundation).
+With a `takeover` weight, such a position is the end of a line: it scores as if all 52
+cards were on the foundations, plus `takeover`, and isn't searched past (with none, as in `balanced`, the search is as it always was).
+`solver.plan.mode: fastest` swaps in the `solver.plan.fastest` weights, which pay for
+reaching it (turning cards over, emptying the talon) instead of for foundation cards
+the app would sort for free; see `plan_weights`.
+
 Weights and limits: config/settings.yaml -> solver.plan.
 """
 import time
@@ -32,6 +42,28 @@ SI = {s: i for i, s in enumerate(SUITS)}
 OPPOSITE = {0: (1, 2), 1: (0, 3), 2: (0, 3), 3: (1, 2)}   # c: d h, d: c s, h: c s, s: d h
 
 Sim = tuple   # (found, cols, talon, ptr)
+
+MODES = ("balanced", "fastest")
+
+
+def plan_weights(plan_cfg: dict | None) -> dict:
+    """solver.plan with the active mode's overrides applied: `mode: fastest` replaces the
+    weights listed under `fastest`. `balanced` (the default) uses the top-level weights."""
+    cfg = dict(plan_cfg or {"enabled": False})
+    mode = cfg.get("mode", "balanced")
+    if mode not in MODES:
+        raise ValueError(f"solver.plan.mode must be one of {MODES}, not {mode!r}")
+    if mode != "balanced":
+        cfg.update(cfg.get(mode) or {})
+    cfg.setdefault("takeover", 0.0)
+    return cfg
+
+
+def is_takeover(s: Sim, w: dict) -> bool:
+    """Stock empty, at most w['takeover_waste'] cards on the waste, every tableau card
+    face up: the app finishes from here."""
+    _, cols, talon, ptr = s
+    return ptr == len(talon) <= w.get("takeover_waste", 0) and all(d == 0 for d, _ in cols)
 
 
 def from_state(state: GameState, talon: list[Card | None], ptr: int) -> Sim:
@@ -158,8 +190,12 @@ def is_drag(s: Sim, m: tuple) -> bool:
 
 def evaluate(s: Sim, w: dict) -> float:
     found, cols, talon, _ = s
-    excess = sum(max(0, found[i] - min(found[a], found[b]) - 2) for i, (a, b) in OPPOSITE.items())
     down = sum(d for d, _ in cols)
+    if not down and w.get("takeover") and is_takeover(s, w):
+        # The app plays the rest: every card counts as on its foundation, so foundation moves
+        # made on the way to here gain nothing and only cost their move.
+        return w["foundation"] * 52 + w["empty_column"] * 7 + w["takeover"]
+    excess = sum(max(0, found[i] - min(found[a], found[b]) - 2) for i, (a, b) in OPPOSITE.items())
     empty = sum(1 for d, up in cols if not d and not up)
     return (w["foundation"] * sum(found) - w["unsafe_foundation"] * excess - w["reveal"] * down
             - w["talon_played"] * len(talon) + w["empty_column"] * empty)
@@ -171,6 +207,7 @@ class Plan:
     gain: float = 0.0                                   # its value; <= 0 means nothing worth doing
     exhaustive: bool = True                             # every reachable position was searched
     nodes: int = 0
+    takeover: bool = False                              # the line ends where the app takes over
 
 
 def search(root: Sim, w: dict, draw_count: int = 3, allow_recycle: bool = True,
@@ -180,6 +217,7 @@ def search(root: Sim, w: dict, draw_count: int = 3, allow_recycle: bool = True,
     and never comes back for a short tableau move.) Exhaustive = nothing was ever cut
     from a beam and the lines ran out before `max_depth`."""
     t0 = clock()
+    terminal = bool(w.get("takeover"))
     frontier = [(0.0, root, (), frozenset())]       # (value, sim, line, unknown stock cards seen)
     seen = {root: 0.0}
     best = Plan()
@@ -204,9 +242,14 @@ def search(root: Sim, w: dict, draw_count: int = 3, allow_recycle: bool = True,
                 if cv <= seen.get(c, float("-inf")):
                     continue
                 seen[c] = cv
-                children[c] = (cv, c, line + (m,), pk)
+                done = terminal and is_takeover(c, w)
+                if not done:
+                    children[c] = (cv, c, line + (m,), pk)
                 if cv > best.gain + 1e-9:
-                    best.line, best.gain = list(line + (m,)), cv
+                    best.line, best.gain, best.takeover = list(line + (m,)), cv, done
+        if best.takeover:
+            best.exhaustive = False     # not searched to the end, but it isn't stuck either
+            return best
         if not children:
             return best
         frontier = sorted(children.values(), key=lambda t: -t[0])

@@ -118,3 +118,16 @@ def test_v3_never_replays_a_blocked_move():
     assert solver.failed(first, suspect=True)
     again = solver.choose_move(state)
     assert again is None or str(again) != str(first)
+
+
+def test_first_move_values_stop_at_the_takeover():
+    from solitaire.solver import planner
+    from solitaire.solver.sampling import enc, first_move_values, moves
+    C = lambda s: enc(Card.parse(s))  # noqa: E731
+    # Stock empty, Js on the waste, Kc Qh in col 1, 2d in col 2, Ad up.
+    world = ((0, 1, 0, 0), (((), (C("Kc"), C("Qh"))), ((), (C("2d"),))) + (((), ()),) * 5, (C("Js"),), 1)
+    w = planner.plan_weights({**SETTINGS["solver"]["plan"], "mode": "fastest", "takeover_waste": 0})
+    first = moves(world)
+    vals = first_move_values(world, first, w)
+    best = max(first, key=lambda m: vals[m])
+    assert best == ("wt", 0)

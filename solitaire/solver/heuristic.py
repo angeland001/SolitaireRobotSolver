@@ -131,7 +131,10 @@ class Solver:
         cfg = (settings or load_settings())["solver"]
         self.weights: dict = cfg["weights"]
         self.max_recycles: int | None = cfg.get("max_recycles")
-        self.plan_cfg: dict = cfg.get("plan") or {"enabled": False}
+        self.plan_cfg: dict = planner.plan_weights(cfg.get("plan"))   # solver.plan.mode applied
+        # Already at the takeover position and the app didn't finish: every move scores the
+        # same there, so play the rest with the balanced weights (foundation cards).
+        self.balanced_cfg: dict = planner.plan_weights({**self.plan_cfg, "mode": "balanced", "takeover": 0})
         self.memory = StockMemory(cfg.get("draw_count", 3))
         self.history: set = set()
         self.last_plan = ""            # what the last choice was based on, for the log
@@ -205,14 +208,14 @@ class Solver:
             root = planner.from_state(state, self.memory.talon, self.memory.ptr)
             allow = self.max_recycles is None or self.recycles_used < self.max_recycles
             avoid = self.history | self.blocked_positions(state, root, allow)
-            plan = planner.search(root, self.plan_cfg, self.memory.draw_count, allow, avoid)
+            plan = planner.search(root, self.weights_for(root), self.memory.draw_count, allow, avoid)
             self.history.add(root)
             stats = (f"{plan.nodes} positions{'' if plan.exhaustive else ', budget hit'}, "
                      f"stock {self.memory.known}/{len(self.memory.talon)} known")
             if plan.gain > 0:
                 move = to_move(state, plan.line[0])
                 if move is not None:
-                    self.last_plan = (f"plan +{plan.gain:.1f} ({stats}): "
+                    self.last_plan = (f"plan +{plan.gain:.1f}{' to TAKEOVER' if plan.takeover else ''} ({stats}): "
                                       f"{planner.describe(root, plan.line, limit=20, draw_count=self.memory.draw_count)}")
                     return move
             elif plan.exhaustive:
@@ -222,6 +225,10 @@ class Solver:
         else:
             self.last_plan = "heuristic v1 (stock position unknown)"
         return self._heuristic_move(state)
+
+    def weights_for(self, root: tuple) -> dict:
+        """The plan weights, or the balanced ones once the board is at the takeover position."""
+        return self.balanced_cfg if planner.is_takeover(root, self.plan_cfg) else self.plan_cfg
 
     def _heuristic_move(self, state: GameState) -> Move | None:
         ranked = [(s, m) for s, m in rank_moves(state, self.weights) if not self.is_blocked(m)]

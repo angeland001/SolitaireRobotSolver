@@ -22,6 +22,7 @@ import cv2
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from solitaire.capture import ScreenNormalizer, list_windows, open_source  # noqa: E402
+from solitaire.capture.watch import MirrorWatch  # noqa: E402
 from solitaire.config import REPO_ROOT, load_settings, repo_path  # noqa: E402
 from solitaire.state import StabilityTracker, StateBuilder  # noqa: E402
 from solitaire.vision import CardDetector  # noqa: E402
@@ -101,6 +102,10 @@ def main():
         sys.exit("Set capture.window_title in config/settings.yaml or pass --window/--camera/--monitor")
 
     source = StillSource(args.image) if args.image else open_source(cfg)
+    # The game loop's mirror-drop check, printed whenever its verdict changes, to check it live:
+    # it should stay quiet through a game and speak up when AirPlay is stopped or frozen.
+    watch = None if args.image else MirrorWatch(source, settings["mirror"], cfg["black_threshold"])
+    last_problem = None
     normalizer = ScreenNormalizer(settings["screen"], cfg)
     detector = CardDetector(conf=args.conf)
     builder = StateBuilder()
@@ -113,7 +118,15 @@ def main():
     cv2.namedWindow("live", cv2.WINDOW_NORMAL)
     try:
         while True:
-            screen = normalizer.normalize(source.grab())
+            frame = source.grab() if watch is None else watch.grab()
+            if watch is not None and watch.problem != last_problem:
+                print(f"[{datetime.now():%H:%M:%S}] mirror: {watch.problem or 'live again'}")
+                last_problem = watch.problem
+            if frame is None:
+                if cv2.waitKey(200) & 0xFF == ord("q"):
+                    break
+                continue
+            screen = normalizer.normalize(frame)
             dets = detector.detect(screen.image)
             state = builder.build(dets, screen.image.shape[1], screen.image.shape[0])
 

@@ -72,6 +72,11 @@ class GameLoopV3(v2.GameLoop):
         if self.dry_run:
             self.log("   (dry run: play it by hand, then press Undo)")
         else:
+            mirror = self._wait_mirror()
+            if mirror == "lost":
+                return None
+            if mirror == "resumed":
+                return self._read()     # not peeked; the solver chooses again on the fresh board
             self.executor.perform(action)
         after = self._wait_change(before, retry=None if self.dry_run else action)
         if after is None:

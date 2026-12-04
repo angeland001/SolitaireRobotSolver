@@ -213,3 +213,92 @@ def test_stuck_releases_blocked_moves_once():
     assert not solver.is_blocked(move)
     assert solver.failed(move) is True          # failed again after its extra try: blocked for good
     assert solver.release_blocked() == []
+
+
+# Takeover position (README §3.4 "fastest finish"): stock and waste empty, nothing face
+# down. The loop waits game.takeover_wait_s for the app to finish before playing on.
+TAKEOVER = board(["Kd", "Qd"], foundations="Kc Jd Kh Ks", stock=False)
+TAKEOVER_SORTING = board(["Kd"], foundations="Kc Qd Kh Ks", stock=False)
+
+
+def test_takeover_then_blank_screen_is_a_win_without_a_touch():
+    gl, ex = loop([TAKEOVER, None])
+    assert gl.run() == "won (the app sorted the rest of the board by itself)" and ex.done == []
+
+
+def test_takeover_with_cards_moving_up_by_themselves_is_a_win():
+    gl, ex = loop([TAKEOVER, TAKEOVER_SORTING])
+    assert gl.run().startswith("won") and ex.done == []
+
+
+def test_takeover_that_does_not_come_plays_on():
+    gl, ex = loop([TAKEOVER, TAKEOVER, TAKEOVER_SORTING, WON])
+    assert gl.run() == "won"
+    assert ex.done and ex.done[0].startswith("tap Qd")     # waited once, then played it itself
+
+
+class FakeMirror:
+    """check() hands out the next verdict (None = live); live once the list runs out."""
+
+    def __init__(self, verdicts):
+        self.verdicts = list(verdicts)
+        self.problem = None
+
+    def check(self):
+        self.problem = self.verdicts.pop(0) if self.verdicts else None
+        self.kind = self.problem
+        return self.problem
+
+
+def mirror_loop(boards, verdicts, wait_s=1.0):
+    t = [0.0]
+    settings = {**SETTINGS, "mirror": {**SETTINGS["mirror"], "wait_s": wait_s, "poll_s": 0.5}}
+    ex = RecordingExecutor()
+    gl = GameLoop(ScriptedReader(boards), Solver(settings), ex, settings, log=lambda m: None,
+                  mirror=FakeMirror(verdicts), sleep=lambda s: t.__setitem__(0, t[0] + s),
+                  clock=lambda: t[0])
+    return gl, ex
+
+
+def test_frozen_mirror_pauses_then_rereads_before_touching():
+    # frozen before the first tap, back on the next look: the board is read again, then tapped
+    gl, ex = mirror_loop([START, START, AFTER_ACE, WON], ["frozen", None])
+    assert gl.run() == "won" and gl.pauses == 1
+    assert ex.done[0].startswith("tap Ah")
+
+
+def test_mirror_that_never_comes_back_stops_without_touching():
+    gl, ex = mirror_loop([START, AFTER_ACE, WON], ["black"] * 10, wait_s=1.0)
+    assert gl.run() == "mirror dropped and didn't come back (mirror.wait_s)" and ex.done == []
+
+
+def test_unchanged_board_on_a_frozen_mirror_is_not_retried():
+    # The tap registered, but the picture froze: after the mirror returns the board has
+    # changed, so there is no second (blind) tap.
+    gl, ex = mirror_loop([START, START, AFTER_ACE, WON], [None, "frozen", None])
+    assert gl.run() == "won"
+    assert [d.startswith("tap Ah") for d in ex.done].count(True) == 1
+
+
+def test_unreadable_reads_while_the_mirror_is_down_do_not_count():
+    reads = [None] * (SETTINGS["game"]["max_unreadable"] + 2) + [START, AFTER_ACE, WON]
+    verdicts = ["black", None] * (SETTINGS["game"]["max_unreadable"] + 2)
+    gl, ex = mirror_loop(reads, verdicts)
+    assert gl.run() == "won"
+
+
+def test_a_still_win_screen_after_the_last_flip_is_a_win_not_a_frozen_mirror():
+    gl, ex = mirror_loop([LAST_FLIP, None], [None] + ["frozen"] * 10)
+    assert gl.run().startswith("won") and gl.pauses == 0
+
+
+def test_a_black_picture_after_the_last_flip_is_not_called_a_win():
+    gl, ex = mirror_loop([LAST_FLIP, None], [None] + ["black"] * 10)
+    assert not gl.run().startswith("won")
+
+
+def test_takeover_with_one_card_left_on_the_waste():
+    # The game of 2026-12-04 10:27: the app took over right after Qh W->c5, 1 card on the waste.
+    one_left = board(["Kd", "Qd"], foundations="Kc Jd Kh Qs", waste="Ks", stock=False)
+    gl, ex = loop([one_left, None])
+    assert gl.run().startswith("won") and ex.done == []

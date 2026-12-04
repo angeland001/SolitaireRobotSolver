@@ -44,12 +44,19 @@ class TapFinder:
         _, mask = cv2.threshold(diff, 60, 255, cv2.THRESH_BINARY)
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
         n, _, stats, centroids = cv2.connectedComponentsWithStats(mask)
-        if n < 2:
+        # The touch page's dot is ~2400 px at native resolution and round. Anything else
+        # that changed (a notification, an edge-swipe indicator, scrolled text) is not it:
+        # 2026-12-04 a re-zero took such a change at the screen's left edge for the tap.
+        dots = [i for i in range(1, n) if self._dot_like(stats[i])]
+        if not dots:
             return None
-        i = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-        if stats[i, cv2.CC_STAT_AREA] < 150:  # a dot is ~2400 px at native resolution
-            return None
+        i = max(dots, key=lambda j: stats[j, cv2.CC_STAT_AREA])
         return float(centroids[i][0]), float(centroids[i][1])
+
+    @staticmethod
+    def _dot_like(st) -> bool:
+        area, w, h = st[cv2.CC_STAT_AREA], st[cv2.CC_STAT_WIDTH], st[cv2.CC_STAT_HEIGHT]
+        return 150 <= area <= 12000 and 0.5 <= w / h <= 2.0 and area / (w * h) >= 0.5
 
 
 def jog_to(g: Grbl, axes: Axes, label: str) -> tuple[float, float]:
@@ -88,6 +95,11 @@ def rezero(g: Grbl, axes: Axes, finder: TapFinder, settle_s: float):
     px = finder.find(before, finder.snapshot())
     if px is None:
         sys.exit("Tap not seen - check the touch page and pen-down value.")
+    where = (f"{'left' if px[0] < 547 else 'right' if px[0] > 1093 else 'centre'} third across, "
+             f"{'top' if px[1] < 787 else 'bottom' if px[1] > 1573 else 'middle'} third down")
+    print(f"Tap seen at ({px[0]:.0f}, {px[1]:.0f}) px of 1640x2360: {where}.")
+    if not input("Is that where the pencil is? [y = use it / n = stop] ").strip().lower().startswith("y"):
+        sys.exit("Not re-zeroed. Clear the touch page (three-finger tap), keep it full-screen, and run --rezero again.")
     x, y = cal.px_to_mm(*px)
     g.set_position(x, y)
     print(f"Tap landed at ({px[0]:.0f}, {px[1]:.0f}) px -> pencil is at ({x:.1f}, {y:.1f}) mm. Zero restored.")
