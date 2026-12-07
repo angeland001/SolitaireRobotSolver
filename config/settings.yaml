@@ -190,7 +190,7 @@ menus:
     season_rank: {from: "IMG_0841.PNG", box: [355, 320, 1285, 455], tap: [820, 1888], label: "Tap anywhere to skip"}    # "Season Rank" on black
     wheel:      {from: "IMG_0842.PNG", box: [465, 178, 1180, 320], wait: true}                                          # "Prize Pool" wheel over the main menu: spins by itself, never tapped
     challenger: {from: "Challenger bonus select.PNG", box: [339, 246, 1300, 319]}                           # "Challenger Bonus Selection"
-    match:      {from: "Challenger Match popup.PNG", box: [480, 530, 1160, 620], tap: [820, 1718], close: [1285, 570]}  # "Challenger Match" pop-up after a list Play (2026-12-04): Play, or X when heading for the main menu
+    match:      {from: "Challenger Match popup.PNG", box: [480, 530, 1160, 620], tap: [820, 1718], close: [1285, 570], nudges: [[0, 0], [0, -30], [-120, 0]]}  # "Challenger Match" pop-up after a list Play (2026-12-04): Play, or X when heading for the main menu. Play is ~460x135 px; 16:34 three centre taps did nothing (14:12 the same tap worked), so retries move inside it
     board:      {from: "Game board.PNG", box: [295, 2070, 480, 2290]}                                    # a game in progress: the Pause button (never tapped; 2026-12-04 a "neutral" tap on a board opened Pause)
     main_menu:  {from: "Main Menu Screen with Game list.PNG", box: [1225, 2140, 1380, 2300]}                # bottom bar "RESULTS" (fixed; "SPIN & WIN" scrolls with the list)
   parts:

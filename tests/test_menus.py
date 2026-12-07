@@ -23,6 +23,7 @@ FILES = {
     "loading": "Loading Screen.PNG", "board": "Game board.PNG", "match": "Challenger Match popup.PNG", "menu_top": "Main Menu top of list.PNG", "menu_cash3": "Main Menu cash3.PNG", "menu_cash12": "Main Menu cash12.PNG",
     "menu_cash7": "Main Menu cash7.PNG",
     "total_win": "IMG_0839.PNG", "congrats": "IMG_0840.PNG", "season_rank": "IMG_0841.PNG", "wheel": "IMG_0842.PNG",
+    "match2": "IMG_0843.PNG",
 }
 
 
@@ -45,7 +46,7 @@ def reader():
 
 def test_every_screenshot_is_recognised(reader):
     for name in ("ad", "ad2", "rewards", "end_match", "paused", "challenger", "match", "board", "main_menu",
-                 "total_win", "congrats", "season_rank", "wheel"):
+                 "total_win", "congrats", "season_rank", "wheel", "match2"):
         assert reader.classify(shot(name)).name == name.rstrip("2")
     assert reader.classify(shot("loading")).name == "unknown"
     assert reader.classify(BOARD).name == "unknown"

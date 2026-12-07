@@ -233,11 +233,11 @@ class MenuNavigator:
         self.taps += 1
         return True
 
-    def _tap_until_left(self, screen: str, x: float, y: float, label: str) -> str:
+    def _tap_until_left(self, screen: str, x: float, y: float, label: str, nudge: bool = True) -> str:
         """Tap until `screen` is no longer showing. Returns 'ok', or why it gave up.
         Retry k taps at the screen's nudges[k] (px offsets inside the button), if it has any."""
         tries = self.cfg["tap_tries"]
-        nudges = self.cfg["screens"].get(screen, {}).get("nudges") or [[0, 0]]
+        nudges = (self.cfg["screens"].get(screen, {}).get("nudges") if nudge else None) or [[0, 0]]
         for k in range(tries):
             dx, dy = nudges[min(k, len(nudges) - 1)]
             if not self._tap(x + dx, y + dy, label if not (dx or dy) else f"{label}, nudged ({dx:+d}, {dy:+d}) px"):
@@ -337,7 +337,8 @@ class MenuNavigator:
         if name == "match":
             if getattr(self, "target", "game") == "game":
                 return self._tap_until_left("match", *screens["match"]["tap"], "Play (Challenger Match pop-up)")
-            return self._tap_until_left("match", *screens["match"]["close"], "close the Challenger Match pop-up (X)")
+            return self._tap_until_left("match", *screens["match"]["close"], "close the Challenger Match pop-up (X)",
+                                        nudge=False)          # the nudges are for its big Play button
         if name == "challenger":
             return self._challenger()
         return f"don't know what to do on the {name} screen"
